@@ -1,2 +1,4 @@
+__pycache__/
+*.py[cod]
 .opencode/*
 !.opencode/cstack.lock.json
