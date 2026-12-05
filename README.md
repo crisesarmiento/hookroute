@@ -139,9 +139,10 @@ Stored fields are only route name, repo, branch, head SHA, state, and send
 timestamp — never destination URLs, workspace paths, or terminal text.
 
 Corrupt, unreadable, or unsafe state fails closed: exit `2`, no decision on
-stdout, and generic stderr `{"error": "could not read or update state"}`.
-Inspect the selected `--state` path (or the default above) privately and repair
-it before retrying; contents and paths are intentionally not echoed.
+stdout, and stderr identifying the failed state file:
+`{"error": "hookroute: state file <path> is corrupt or unreadable"}`.
+Inspect that file privately and repair it before retrying. Only its path is
+reported, never file contents, tokens, headers, or underlying exception details.
 The store targets Linux and macOS (`fcntl.flock`); Windows is unsupported.
 
 ## Development

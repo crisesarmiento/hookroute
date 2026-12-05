@@ -13,8 +13,10 @@ from .core import Event, InputError, Route, State, _text
 
 
 class StateError(InputError):
-    def __init__(self) -> None:
-        super().__init__("could not read or update state")
+    def __init__(self, path: Path | None = None) -> None:
+        message = (f"hookroute: state file {path} is corrupt or unreadable"
+                   if path is not None else "could not read or update state")
+        super().__init__(message)
 
 
 def default_state_path() -> Path:
@@ -82,7 +84,7 @@ class StateStore:
         try:
             return self._read()
         except (OSError, ValueError, TypeError, RecursionError, OverflowError):
-            raise StateError() from None
+            raise StateError(self.path) from None
 
     def reason(self, event: Event, route: Route, now: float) -> str | None:
         if not _timestamp(now):

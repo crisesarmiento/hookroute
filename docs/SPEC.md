@@ -120,9 +120,10 @@ seconds old no longer counts for a 300-second cooldown, and one exactly
 Both CLI modes read history without writing anything, including locks or
 directories. Missing state means empty history. Corrupt, unreadable, or
 unsafe state fails closed even if no rule matches: exit 2, empty stdout,
-and generic stderr `{"error": "could not read or update state"}`. The CLI
-does not echo the path or contents; inspect the selected state path
-privately and repair it before retrying.
+and stderr `{"error": "hookroute: state file <path> is corrupt or unreadable"}`.
+The message identifies the failed state path, never file contents, tokens,
+headers, or underlying exception details. Inspect that file privately and
+repair it before retrying.
 
 ### Orca plugin
 

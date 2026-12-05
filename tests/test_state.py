@@ -127,7 +127,8 @@ print(json.dumps([d.reason, d.would_send]))
         self.path.chmod(0o644)
         status, out, err = self.invoke()
         self.assertEqual((status, out, json.loads(err)),
-                         (2, "", {"error": "could not read or update state"}))
+                         (2, "", {"error":
+                          f"hookroute: state file {self.path} is corrupt or unreadable"}))
         with self.assertRaises(StateError):
             self.store.read()
         with self.assertRaises(StateError):
@@ -208,6 +209,7 @@ print(json.dumps([d.reason, d.would_send]))
         record = self.store.read()[0]
         for text in (
             "{broken-marker", "null", "{}", "[NaN]", "[1]",
+            '{"Authorization": "Bearer fake-token-marker", "token": "fake-secret-marker"}',
             json.dumps([record | {"timestamp": float("inf")}]),
             json.dumps([record | {"timestamp": True}]),
             json.dumps([record | {"url": "https://example.invalid"}]),
@@ -217,13 +219,20 @@ print(json.dumps([d.reason, d.would_send]))
             self.path.write_text(text)
             status, out, err = self.invoke()
             self.assertEqual((status, out, json.loads(err)),
-                             (2, "", {"error": "could not read or update state"}))
+                             (2, "", {"error":
+                              f"hookroute: state file {self.path} is corrupt or unreadable"}))
             self.assertNotIn("marker", err)
+            self.assertNotIn("Authorization", err)
+            self.assertNotIn("Bearer", err)
             with self.assertRaises(StateError):
                 self.store.record_sent(self.event, self.route, NOW)
             self.assertEqual(self.path.read_text(), text)
-        with patch("hookroute.state.os.open", side_effect=PermissionError):
-            self.assertEqual(self.invoke()[0:2], (2, ""))
+        with patch("hookroute.state.os.open", side_effect=PermissionError("private-error-marker")):
+            status, out, err = self.invoke()
+            self.assertEqual((status, out, json.loads(err)),
+                             (2, "", {"error":
+                              f"hookroute: state file {self.path} is corrupt or unreadable"}))
+            self.assertNotIn("private-error-marker", err)
         self.path.unlink()
         self.path.symlink_to(self.path.parent / "absent")
         with self.assertRaises(StateError):
