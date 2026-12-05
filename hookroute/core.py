@@ -1,6 +1,7 @@
 """Canonical event and stateless routing, independent of the CLI."""
 
 import re
+import ipaddress
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
@@ -101,6 +102,10 @@ class Route:
     pr_open: bool | None = None
     cooldown_seconds: int = 300
     max_per_branch_hour: int = 6
+    secret_file: str | None = None
+    secret_env: str | None = None
+    secret_header: str = "Authorization"
+    timeout_seconds: int = 10
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not re.fullmatch(
@@ -128,6 +133,36 @@ class Route:
             raise InputError("cooldown_seconds must be an integer >= 0")
         if type(self.max_per_branch_hour) is not int or self.max_per_branch_hour < 1:
             raise InputError("max_per_branch_hour must be an integer >= 1")
+        if self.secret_file is not None and self.secret_env is not None:
+            raise InputError("only one secret source is allowed")
+        if self.secret_file is not None:
+            _path(self.secret_file, "secret_file must be an absolute POSIX path without '..'")
+        if self.secret_env is not None and (
+            not isinstance(self.secret_env, str)
+            or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", self.secret_env)
+        ):
+            raise InputError("invalid secret_env name")
+        if not isinstance(self.secret_header, str) or not re.fullmatch(
+            r"[!#$%&'*+.^_`|~0-9a-zA-Z-]+", self.secret_header
+        ):
+            raise InputError("invalid secret_header name")
+        if self.secret_header.lower() in {
+            "host", "content-type", "content-length", "user-agent",
+            "connection", "transfer-encoding", "proxy-authorization",
+        }:
+            raise InputError("secret_header conflicts with transport headers")
+        if type(self.timeout_seconds) is not int or not 1 <= self.timeout_seconds <= 30:
+            raise InputError("timeout_seconds must be an integer from 1 to 30")
+        url = urlsplit(self.url)
+        if url.scheme == "http" and (
+            self.secret_file is not None or self.secret_env is not None
+        ):
+            try:
+                loopback = ipaddress.ip_address(url.hostname).is_loopback
+            except ValueError:
+                loopback = url.hostname == "localhost"
+            if not loopback:
+                raise InputError("HTTP with a secret requires a loopback host")
 
 
 class PROpenResolver(Protocol):
