@@ -27,10 +27,10 @@ Three layers share one testable core. There is no hookroute daemon.
    breaking are not implemented yet.
 2. **Orca plugin (planned)** — a `trusted-worker` plugin (`orca-plugin.json` manifest
    v2 at the repository root) that listens for `agent.status.changed` and
-   calls the core. Secrets live in Orca’s `secrets:own` store; dedupe state
-   in `storage:own`.
-3. **OpenCode adapter (planned)** — a thin OpenCode plugin that feeds the
-   same core. During the MVP the OpenCode plugin will load from a local
+   invokes the hookroute CLI. Secrets come from a mode-`0600` file named in
+   `routes.toml`; dedupe state lives in the CLI's state file.
+3. **OpenCode adapter (planned)** — a thin OpenCode plugin that invokes the
+   same CLI. During the MVP the OpenCode plugin will load from a local
    path, not from npm.
 
 See [docs/SPEC.md](docs/SPEC.md) for the MVP contract, verified Orca plugin
