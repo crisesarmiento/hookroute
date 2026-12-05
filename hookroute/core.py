@@ -99,6 +99,8 @@ class Route:
     repo: str | None = None
     workspace: str | None = None
     pr_open: bool | None = None
+    cooldown_seconds: int = 300
+    max_per_branch_hour: int = 6
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not re.fullmatch(
@@ -122,11 +124,20 @@ class Route:
             raise InputError("route selectors must be nonempty text")
         if self.pr_open is not None and type(self.pr_open) is not bool:
             raise InputError("route pr_open must be a boolean")
+        if type(self.cooldown_seconds) is not int or self.cooldown_seconds < 0:
+            raise InputError("cooldown_seconds must be an integer >= 0")
+        if type(self.max_per_branch_hour) is not int or self.max_per_branch_hour < 1:
+            raise InputError("max_per_branch_hour must be an integer >= 1")
 
 
 class PROpenResolver(Protocol):
     def __call__(self, event: Event, /) -> bool | None:
         """Return None if the PR status is unknown."""
+
+
+class SendHistory(Protocol):
+    def reason(self, event: Event, route: Route, now: float) -> str | None:
+        """Return a suppression reason, or None when eligible."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +148,8 @@ class Decision:
 
 
 def decide(
-    event: Event, routes: Iterable[Route], *, pr_open_resolver: PROpenResolver | None = None
+    event: Event, routes: Iterable[Route], *, pr_open_resolver: PROpenResolver | None = None,
+    state_store: SendHistory | None = None, now: float | None = None,
 ) -> Decision:
     """Apply the first complete match; an unknown PR status matches neither boolean."""
     path = PurePosixPath(event.workspace_path)
@@ -165,5 +177,11 @@ def decide(
                 continue
             if pr_open != route.pr_open:
                 continue
+        if state_store is not None:
+            if now is None:
+                raise InputError("state decisions require an injected clock")
+            reason = state_store.reason(event, route, now)
+            if reason is not None:
+                return Decision(route.name, False, reason)
         return Decision(route.name, True, "rule_matched")
     return Decision(None, False, "pr_open_unknown" if saw_unknown else "no_rule_matched")
