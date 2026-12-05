@@ -78,8 +78,10 @@ Guarantees from day one:
    `max_per_branch_hour` (integer ≥ 1, default 6). Booleans, floats, and
    unknown fields are rejected.
 5. **Circuit breaker** per route: after N consecutive HTTP failures, open
-   the circuit for a period, log (without secrets), and do not retry in a
-   burst. This is hookroute design, not an Orca API.
+    the circuit for a period, log (without secrets), and do not retry in a
+    burst. Optional `breaker_failures` (integer ≥ 1, default 3) and
+    `breaker_open_seconds` (integer ≥ 1, default 600) reject booleans,
+    floats, and unknown fields. This is hookroute design, not an Orca API.
 6. **CLI `--dry-run`.** Print which rule matched and why a send would or
    would not happen, with no POST.
 
@@ -124,6 +126,46 @@ and stderr `{"error": "hookroute: state file <path> is corrupt or unreadable"}`.
 The message identifies the failed state path, never file contents, tokens,
 headers, or underlying exception details. Inspect that file privately and
 repair it before retrying.
+
+### Per-route circuit breaker and read-only status (implemented in #9)
+
+The CLI evaluates send history before the breaker: `deduped`, `cooldown`,
+`hourly_cap`, then `circuit_open`, without fallthrough. A network error,
+timeout, or any non-2xx response (including `401`/`403`) increments the
+route's consecutive failures; it never calls `record_sent`. A 2xx resets
+the count, clears `open_until`, and records successful delivery normally.
+Secret resolution failures do not count as failed sends.
+
+At the threshold, persist `open_until = now + breaker_open_seconds`.
+While `now < open_until`, no HTTP is allowed. At the boundary the route
+is `half_open`: the next `--send` is one probe, serialized with other
+sends on that route. A failed probe reopens immediately; success closes.
+Discarded events are not queued or replayed: recovery must not create
+a burst. Decision-only and `--dry-run` never write breaker state or send:
+while open they report `circuit_open`; after expiry they report
+`would_send: true` when history permits.
+
+`hookroute status [--routes PATH] [--state PATH]` returns a JSON array
+for configured routes, containing only `route`, `state` (`closed`, `open`,
+`half_open`), `consecutive_failures`, `open_until`, `last_failure_time`,
+and `last_sent_time`. Timestamps are wall-clock seconds or `null`.
+It does not read secrets or print URLs, headers, secrets, or paths.
+State errors follow #3: exit 2, empty stdout, an error naming only the
+failed state path and never contents or underlying exception details.
+Both history and breaker state are validated even without a matching route.
+Missing state means a closed circuit. `status` creates/changes no files,
+directories, or locks.
+
+`hookroute/breaker.py` stores only route identifiers and these four
+breaker fields in `<state path>.breaker`, not in send-history records.
+It survives process restarts, with `0700` directories and `0600` state,
+temporary, and lock files set at creation, atomic same-directory
+`os.replace`, and `fcntl.flock`. The per-route guard spans the send and
+result, rechecking state after lock acquisition; a separate short write
+lock prevents lost updates across routes. Time is injected.
+Last-send time starts with breaker tracking; existing history is unchanged.
+Opening/reopening emits one stderr JSON line with only route name,
+failure count, and `open_until`; never URL, token, headers, or body.
 
 ### Orca plugin
 

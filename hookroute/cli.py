@@ -7,7 +7,8 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from .core import InputError, decide
+from .core import Decision, InputError, decide
+from .breaker import BreakerStore
 from .parsing import parse_event, parse_routes
 from .state import StateStore
 from .send import post, resolve_secret
@@ -42,26 +43,49 @@ def main(argv: list[str] | None = None) -> int:
     event.add_argument("--routes", default="routes.toml", metavar="PATH", help="TOML route file")
     event.add_argument("--file", metavar="PATH", help="JSON event file (default: stdin)")
     event.add_argument("--state", metavar="PATH", help="private JSON send history")
+    status = commands.add_parser("status", allow_abbrev=False, help="show read-only breaker status")
+    status.add_argument("--routes", default="routes.toml", metavar="PATH")
+    status.add_argument("--state", metavar="PATH")
     try:
         args = parser.parse_args(argv)
         routes = parse_routes(_read(args.routes, "could not read routes"))
         store = StateStore(args.state)
         store.read()  # Invalid state fails closed even when no route matches.
+        breaker = BreakerStore(args.state)
+        breaker.read()
+        if args.command == "status":
+            now = time.time()
+            print(json.dumps([breaker.status(route, now) for route in routes]))
+            return 0
         canonical = parse_event(_read(args.file, "could not read event"))
         decision = decide(canonical, routes,
                           state_store=store, now=time.time())
         sent, http_status = False, None
         reason = decision.reason
+        if decision.would_send:
+            route = next(route for route in routes if route.name == decision.rule)
+            if breaker.reason(route, time.time()):
+                decision = Decision(route.name, False, "circuit_open")
+                reason = decision.reason
         if args.send and decision.would_send:
             route = next(route for route in routes if route.name == decision.rule)
             secret = resolve_secret(route)
             if secret is None and (route.secret_env is not None or route.secret_file is not None):
                 reason = "secret_unavailable"
             else:
-                sent, http_status = post(canonical, route, secret)
-                reason = "sent" if sent else "send_failed"
-                if sent:
-                    store.record_sent(canonical, route, time.time())
+                with breaker.guard(route):
+                    # Recheck after waiting for another process's send/probe.
+                    if breaker.reason(route, time.time()):
+                        decision = Decision(route.name, False, "circuit_open")
+                        reason = decision.reason
+                    else:
+                        sent, http_status = post(canonical, route, secret)
+                        reason = "sent" if sent else "send_failed"
+                        opened = breaker.record_result(route, sent, time.time())
+                        if opened is not None:
+                            print(json.dumps({"circuit_open": opened}), file=sys.stderr)
+                        if sent:
+                            store.record_sent(canonical, route, time.time())
     except InputError as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
         return 2

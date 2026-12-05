@@ -164,6 +164,7 @@ class SendTests(unittest.TestCase):
             with self.subTest(status=status, delay=delay), Receiver(
                 status, delay=delay, response_body=self.secret.encode()
             ) as receiver:
+                self.state = self.root / f"state-{status}-{delay}.json"
                 self.configure(receiver.url, 'secret_env = "HOOKROUTE_TEST_SECRET"\ntimeout_seconds = 1')
                 with patch.object(StateStore, "record_sent") as record:
                     code, result, err = self.invoke()
@@ -209,6 +210,7 @@ class SendTests(unittest.TestCase):
         for status in (301, 302, 303, 307, 308):
             with self.subTest(status=status), Receiver() as target:
                 with Receiver(status, location=target.url) as origin:
+                    self.state = self.root / f"state-{status}.json"
                     self.configure(origin.url)
                     code, result, _ = self.invoke()
                     self.assertEqual((code, result["reason"], result["http_status"]),

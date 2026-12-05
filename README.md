@@ -5,7 +5,7 @@ other harnesses). It matches an agent event by repository, workspace, state,
 and optional conditions (for example “the branch has an open pull request”),
 then reports whether a rule would send. The CLI makes a webhook POST only
 with explicit `--send`. Local dedupe, cooldown, and a per-branch hourly cap
-are implemented; a circuit breaker is planned for a later issue.
+and a per-route circuit breaker are implemented.
 
 hookroute is a starting point for this project, not an official product of
 Orca, OpenCode, or any other organization.
@@ -24,8 +24,8 @@ Three layers share one testable core. There is no hookroute daemon.
 1. **Core router and CLI** — versionable `routes.toml` rules, event matching,
    optional `pr_open` checks, and `--dry-run`. Secrets are never in the config
    file. Private send history supports dedupe, cooldown, and an hourly cap.
-   State stability, start-screen filtering, and circuit breaking are not
-   implemented yet.
+    A persistent circuit breaker stops repeated failures. State stability and
+    start-screen filtering are not implemented yet.
 2. **Orca plugin (planned)** — a `trusted-worker` plugin (`orca-plugin.json` manifest
    v2 at the repository root) that listens for `agent.status.changed` and
    invokes the hookroute CLI. Secrets come from a mode-`0600` file named in
@@ -40,12 +40,12 @@ requirements, and the planned publishing steps.
 ## Status
 
 The core router, CLI with opt-in `--send`, and file-backed send history are
-implemented. Adapters and circuit breaking are not. Implementation is split into
+implemented, including circuit breaking and read-only `status`. Adapters are not. Implementation is split into
 small issues, one branch and one pull request each, in this order:
 
 1. Core router, `routes.toml`, and CLI `--dry-run`, with unit tests.
 2. Dedupe, cooldown, hourly cap, and persistence across restarts (implemented).
-   Opt-in delivery is implemented; circuit breaking follows separately.
+   Opt-in delivery, circuit breaking, and `status` are implemented.
 3. Orca plugin layer, validated with `orca plugin validate`.
 4. OpenCode adapter, start-screen filter, and local usage docs.
 
@@ -73,7 +73,8 @@ Invalid input exits nonzero with a generic error, without echoing input.
 `--send` delivers once only after routing and history approve. A 2xx response
 sets `sent: true`, `reason: sent`, and records the send. A non-2xx response,
 timeout, or connection failure sets `sent: false`, `reason: send_failed`,
-exits `3`, and records nothing. Redirects are never followed; there are no retries.
+exits `3`, and updates only breaker state, not send history.
+Redirects are never followed; there are no retries.
 Successful sends and intentional silence exit `0`; invalid input or unusable
 state exits `2`.
 
@@ -179,6 +180,48 @@ stdout, and stderr identifying the failed state file:
 Inspect that file privately and repair it before retrying. Only its path is
 reported, never file contents, tokens, headers, or underlying exception details.
 The store targets Linux and macOS (`fcntl.flock`); Windows is unsupported.
+
+### Circuit breaker and status
+
+Optional route fields `breaker_failures` (integer ≥ 1, default `3`) and
+`breaker_open_seconds` (integer ≥ 1, default `600`) control the per-route
+breaker. Booleans, floats, and unknown fields are rejected.
+Network errors, timeouts, and every non-2xx response, including `401` and
+`403`, count as consecutive failures. A 2xx resets the count and closes
+the circuit. Missing/unusable secrets do not count as attempted sends.
+
+After the threshold, subsequent events return `circuit_open` with
+`would_send: false`, without HTTP. History checks still take precedence:
+dedupe, cooldown, hourly cap, then breaker. Events discarded while open
+are never queued or replayed, intentionally avoiding a recovery burst.
+At `open_until`, the next `--send` may make one probe. A failed probe
+reopens immediately; success closes the circuit. Decision-only and
+`--dry-run` report eligibility for that probe without sending or changing
+any state. Opening/reopening emits one JSON stderr line containing only
+the route name, failure count, and `open_until`.
+
+```sh
+./bin/hookroute status --routes routes.toml --state /private/directory/state.json
+```
+
+`status` prints a JSON array, one object per configured route:
+`route`, `state` (`closed`, `open`, `half_open`), `consecutive_failures`,
+`open_until`, `last_sent_time`, and `last_failure_time`. Times are injected
+wall-clock seconds or `null` when absent. Output never contains destinations,
+secrets, headers, or file paths. The command is read-only, including when
+state is missing; corrupt/unsafe history or breaker state exits `2` with
+only the failed state path in the error, never its contents.
+
+Breaker data lives in a separate `state.json.breaker` sibling (or
+`<--state PATH>.breaker`), preserving the send-history allowlist.
+It uses the same private creation modes (`0700` directories, `0600`
+files), atomic temporary-file replacement, and advisory locking.
+A per-route send lock covers the eligibility recheck, HTTP attempt, and
+result, preventing concurrent probes; a separate short write lock preserves
+updates across routes. Read-only snapshots need no lock or filesystem writes.
+Both stores must remain available: unusable breaker state fails closed even
+when no route matches. `last_sent_time` reflects successful deliveries
+observed since breaker tracking was introduced, not a historical backfill.
 
 ## Development
 

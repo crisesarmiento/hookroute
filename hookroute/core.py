@@ -106,6 +106,8 @@ class Route:
     secret_env: str | None = None
     secret_header: str = "Authorization"
     timeout_seconds: int = 10
+    breaker_failures: int = 3
+    breaker_open_seconds: int = 600
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not re.fullmatch(
@@ -133,6 +135,10 @@ class Route:
             raise InputError("cooldown_seconds must be an integer >= 0")
         if type(self.max_per_branch_hour) is not int or self.max_per_branch_hour < 1:
             raise InputError("max_per_branch_hour must be an integer >= 1")
+        for field in ("breaker_failures", "breaker_open_seconds"):
+            value = getattr(self, field)
+            if type(value) is not int or value < 1:
+                raise InputError(f"{field} must be an integer >= 1")
         if self.secret_file is not None and self.secret_env is not None:
             raise InputError("only one secret source is allowed")
         if self.secret_file is not None:
