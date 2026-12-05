@@ -3,9 +3,9 @@
 A local webhook router for coding agents (Orca, OpenCode, and later
 other harnesses). It matches an agent event by repository, workspace, state,
 and optional conditions (for example “the branch has an open pull request”),
-then reports whether a rule would send. The current core and CLI never make
-HTTP requests. Local dedupe, cooldown, and a per-branch hourly cap are
-implemented; delivery and a circuit breaker are planned for later issues.
+then reports whether a rule would send. The CLI makes a webhook POST only
+with explicit `--send`. Local dedupe, cooldown, and a per-branch hourly cap
+are implemented; a circuit breaker is planned for a later issue.
 
 hookroute is a starting point for this project, not an official product of
 Orca, OpenCode, or any other organization.
@@ -39,13 +39,13 @@ requirements, and the planned publishing steps.
 
 ## Status
 
-The core router, decision-only CLI, and file-backed send history are
-implemented. Adapters and delivery are not. Implementation is split into
+The core router, CLI with opt-in `--send`, and file-backed send history are
+implemented. Adapters and circuit breaking are not. Implementation is split into
 small issues, one branch and one pull request each, in this order:
 
 1. Core router, `routes.toml`, and CLI `--dry-run`, with unit tests.
 2. Dedupe, cooldown, hourly cap, and persistence across restarts (implemented).
-   Delivery and circuit breaking follow separately.
+   Opt-in delivery is implemented; circuit breaking follows separately.
 3. Orca plugin layer, validated with `orca plugin validate`.
 4. OpenCode adapter, start-screen filter, and local usage docs.
 
@@ -60,10 +60,45 @@ cat examples/event.json | python3 -m hookroute event --dry-run
 ```
 
 The CLI reads `routes.toml` by default; use `--routes PATH` for another file.
-It prints JSON containing `rule`, `would_send`, `reason`, and `sent: false`.
-`would_send` describes routing eligibility, not a delivery attempt. Even
-without `--dry-run`, this version only prints a decision and never sends.
+It prints JSON containing `rule`, `would_send`, `reason`, `sent`, and
+`http_status` (a number or `null`).
+`would_send` describes routing eligibility, not a delivery attempt.
+Without `--send`, including with `--dry-run`, it only prints a decision and
+never sends, resolves secrets, or writes history. `--send` and `--dry-run`
+are mutually exclusive.
 Invalid input exits nonzero with a generic error, without echoing input.
+
+### Explicit delivery
+
+`--send` delivers once only after routing and history approve. A 2xx response
+sets `sent: true`, `reason: sent`, and records the send. A non-2xx response,
+timeout, or connection failure sets `sent: false`, `reason: send_failed`,
+exits `3`, and records nothing. Redirects are never followed; there are no retries.
+Successful sends and intentional silence exit `0`; invalid input or unusable
+state exits `2`.
+
+Optional route fields:
+
+- `secret_env`: an environment variable name matching `[A-Z_][A-Z0-9_]*`.
+  Unset, empty, or invalid values produce `secret_unavailable` without sending.
+- `secret_file`: an absolute path to a regular, non-symlink file owned by
+  the current user, with no group/world permission bits (normally `0600`)
+  and at most 4096 bytes. One trailing newline is removed.
+  Unusable files exit `2`; stderr names only the file path, not its contents.
+- At most one secret source is allowed. Values must be nonempty printable
+  ASCII without whitespace or control characters. Without either source,
+  delivery has no authentication header.
+- `secret_header`: defaults to `Authorization`, sent as `Bearer <secret>`.
+  Other valid header names receive the raw value; transport headers such
+  as `Host` and `Content-Type` cannot be used as secret headers.
+- `timeout_seconds`: integer `1`–`30`, default `10`.
+
+Use HTTPS for authenticated delivery; HTTP with a secret is allowed only
+for loopback hosts. The JSON body contains only `rule`, `repo`, `workspace`,
+`branch`, `head_sha`, `state`, `pr_open`, and `timestamp`. No response body,
+destination, header value, or underlying transport exception is printed.
+File permission checks require POSIX semantics; network or FAT filesystems
+may not report meaningful ownership or modes.
 
 ### Rules and events
 
@@ -109,10 +144,10 @@ metadata are never included in CLI decisions.
 
 The CLI reads `$XDG_STATE_HOME/hookroute/state.json`, falling back to
 `~/.local/state/hookroute/state.json`; override it with `--state PATH`.
-Both CLI modes are read-only: `--dry-run` never creates a directory, a lock,
+Decision-only and `--dry-run` modes are read-only: neither creates a directory, a lock,
 or a state file, and leaves existing state byte-identical. A missing file
-means empty history. No send history is recorded by the CLI yet, because
-there is no delivery; only tests call `StateStore.record_sent(event, route, now)`.
+means empty history. Only successful `--send` delivery calls
+`StateStore.record_sent(event, route, now)`.
 
 For the first matching route, suppression reasons take precedence in this order:
 
@@ -124,7 +159,7 @@ For the first matching route, suppression reasons take precedence in this order:
    to the hourly cap.
 3. `hourly_cap`: the route/repo/branch reached its rolling hourly limit.
 
-All three set `would_send: false`; the CLI still always reports `sent: false`.
+All three set `would_send: false` and `sent: false`.
 A suppressed first match does not fall through to another route.
 Time uses injected wall-clock seconds, not the event's timestamp.
 
@@ -155,8 +190,8 @@ Run the single verification command from the repository root:
 ./verify
 ```
 
-This runs the core, CLI, and state unit tests. For focused state verification,
-run `python3 -m unittest tests.test_state -v`.
+This runs the core, CLI, state, and local delivery unit tests. For focused delivery
+verification, run `python3 -m unittest tests.test_send -v`.
 There is no separate build or
 typecheck step, and no plugin manifest to validate yet.
 

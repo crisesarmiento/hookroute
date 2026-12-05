@@ -92,8 +92,8 @@ the CLI.
 
 `hookroute/state.py` provides `StateStore(path=None)` and
 `record_sent(event, route, now)` as a store method. `now` is injected
-wall-clock time in seconds, not the event timestamp. Only tests call
-`record_sent` until delivery is implemented; recording and deciding are
+wall-clock time in seconds, not the event timestamp. The CLI calls
+`record_sent` only after a 2xx delivery; recording and deciding are
 separate operations, not an atomic send reservation.
 
 The JSON file defaults to `$XDG_STATE_HOME/hookroute/state.json` or
@@ -117,7 +117,7 @@ then `hourly_cap`; each means `would_send: false`, with no fallthrough
 to later routes. Window boundaries are exclusive: a send exactly 300
 seconds old no longer counts for a 300-second cooldown, and one exactly
 3600 seconds old no longer counts toward the hourly cap.
-Both CLI modes read history without writing anything, including locks or
+Decision-only and dry-run modes read history without writing anything, including locks or
 directories. Missing state means empty history. Corrupt, unreadable, or
 unsafe state fails closed even if no rule matches: exit 2, empty stdout,
 and stderr `{"error": "hookroute: state file <path> is corrupt or unreadable"}`.

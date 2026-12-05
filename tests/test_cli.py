@@ -13,8 +13,8 @@ from hookroute.cli import main
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_EVENT = (ROOT / "examples/event.json").read_text(encoding="utf-8")
-MATCH = {"rule": "demo-pr", "would_send": True, "reason": "rule_matched", "sent": False}
-NO_MATCH = {"rule": None, "would_send": False, "reason": "no_rule_matched", "sent": False}
+MATCH = {"rule": "demo-pr", "would_send": True, "reason": "rule_matched", "sent": False, "http_status": None}
+NO_MATCH = {"rule": None, "would_send": False, "reason": "no_rule_matched", "sent": False, "http_status": None}
 
 
 class CLITests(unittest.TestCase):
