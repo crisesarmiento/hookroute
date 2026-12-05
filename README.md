@@ -23,15 +23,15 @@ Three layers share one testable core. There is no hookroute daemon.
 
 1. **Core router and CLI** — versionable `routes.toml` rules, event matching,
    optional `pr_open` checks, and `--dry-run`. Secrets are never in the config
-    file. Private send history supports dedupe, cooldown, and an hourly cap.
-    State stability, start-screen filtering, and circuit breaking are not
-    implemented yet.
+   file. Private send history supports dedupe, cooldown, and an hourly cap.
+   State stability, start-screen filtering, and circuit breaking are not
+   implemented yet.
 2. **Orca plugin (planned)** — a `trusted-worker` plugin (`orca-plugin.json` manifest
    v2 at the repository root) that listens for `agent.status.changed` and
-   calls the core. Secrets live in Orca’s `secrets:own` store; dedupe state
-   in `storage:own`.
-3. **OpenCode adapter (planned)** — a thin OpenCode plugin that feeds the
-   same core. During the MVP the OpenCode plugin will load from a local
+   invokes the hookroute CLI. Secrets come from a mode-`0600` file named in
+   `routes.toml`; dedupe state lives in the CLI's state file.
+3. **OpenCode adapter (planned)** — a thin OpenCode plugin that invokes the
+   same CLI. During the MVP the OpenCode plugin will load from a local
    path, not from npm.
 
 See [docs/SPEC.md](docs/SPEC.md) for the MVP contract, verified Orca plugin
@@ -39,9 +39,9 @@ requirements, and the planned publishing steps.
 
 ## Status
 
-The core router, decision-only CLI, and file-backed send history are implemented. Adapters and delivery are
-not. Implementation is split into small issues, one branch and one pull
-request each, in this order:
+The core router, decision-only CLI, and file-backed send history are
+implemented. Adapters and delivery are not. Implementation is split into
+small issues, one branch and one pull request each, in this order:
 
 1. Core router, `routes.toml`, and CLI `--dry-run`, with unit tests.
 2. Dedupe, cooldown, hourly cap, and persistence across restarts (implemented).
@@ -86,7 +86,7 @@ are rejected.
 - Optional `pr_open = true` or `false` requires a known matching boolean.
   Unknown does not match either value. The core accepts an injected resolver
   for local checks; the CLI only uses the event's optional `pr_open` and
-   does not invoke `git` or `gh`.
+  does not invoke `git` or `gh`.
 - Optional `cooldown_seconds` is an integer ≥ 0 (default `300`); `0` disables
   the cooldown. It applies across all repos and branches of the same route.
 - Optional `max_per_branch_hour` is an integer ≥ 1 (default `6`), counted
