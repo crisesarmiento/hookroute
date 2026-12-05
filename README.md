@@ -1,11 +1,11 @@
 # hookroute
 
-A local, stateless webhook router for coding agents (Orca, OpenCode, and later
+A local webhook router for coding agents (Orca, OpenCode, and later
 other harnesses). It matches an agent event by repository, workspace, state,
 and optional conditions (for example “the branch has an open pull request”),
 then reports whether a rule would send. The current core and CLI never make
-HTTP requests. Delivery, dedupe, cooldown, and a circuit breaker are planned
-for later issues.
+HTTP requests. Local dedupe, cooldown, and a per-branch hourly cap are
+implemented; delivery and a circuit breaker are planned for later issues.
 
 hookroute is a starting point for this project, not an official product of
 Orca, OpenCode, or any other organization.
@@ -23,8 +23,9 @@ Three layers share one testable core. There is no hookroute daemon.
 
 1. **Core router and CLI** — versionable `routes.toml` rules, event matching,
    optional `pr_open` checks, and `--dry-run`. Secrets are never in the config
-   file. State stability, start-screen filtering, dedupe, cooldown, and circuit
-   breaking are not implemented yet.
+    file. Private send history supports dedupe, cooldown, and an hourly cap.
+    State stability, start-screen filtering, and circuit breaking are not
+    implemented yet.
 2. **Orca plugin (planned)** — a `trusted-worker` plugin (`orca-plugin.json` manifest
    v2 at the repository root) that listens for `agent.status.changed` and
    calls the core. Secrets live in Orca’s `secrets:own` store; dedupe state
@@ -38,12 +39,13 @@ requirements, and the planned publishing steps.
 
 ## Status
 
-The core router and stateless CLI are implemented. Adapters and delivery are
+The core router, decision-only CLI, and file-backed send history are implemented. Adapters and delivery are
 not. Implementation is split into small issues, one branch and one pull
 request each, in this order:
 
 1. Core router, `routes.toml`, and CLI `--dry-run`, with unit tests.
-2. Dedupe, cooldown, circuit breaker, and persistence across restarts.
+2. Dedupe, cooldown, hourly cap, and persistence across restarts (implemented).
+   Delivery and circuit breaking follow separately.
 3. Orca plugin layer, validated with `orca plugin validate`.
 4. OpenCode adapter, start-screen filter, and local usage docs.
 
@@ -84,7 +86,11 @@ are rejected.
 - Optional `pr_open = true` or `false` requires a known matching boolean.
   Unknown does not match either value. The core accepts an injected resolver
   for local checks; the CLI only uses the event's optional `pr_open` and
-  does not invoke `git` or `gh`.
+   does not invoke `git` or `gh`.
+- Optional `cooldown_seconds` is an integer ≥ 0 (default `300`); `0` disables
+  the cooldown. It applies across all repos and branches of the same route.
+- Optional `max_per_branch_hour` is an integer ≥ 1 (default `6`), counted
+  over a rolling 3600 seconds per `(route, repo, branch)`.
 
 Events require `repo`, `workspace` (name), `workspace_path` (absolute POSIX
 path), `branch`, `state`, and a timezone-aware ISO/RFC3339 `timestamp`.
@@ -99,6 +105,45 @@ fragments; it cannot determine whether an arbitrary path contains a secret.
 Do not put tokens or headers in this format. Destination URLs and event
 metadata are never included in CLI decisions.
 
+### Private send history
+
+The CLI reads `$XDG_STATE_HOME/hookroute/state.json`, falling back to
+`~/.local/state/hookroute/state.json`; override it with `--state PATH`.
+Both CLI modes are read-only: `--dry-run` never creates a directory, a lock,
+or a state file, and leaves existing state byte-identical. A missing file
+means empty history. No send history is recorded by the CLI yet, because
+there is no delivery; only tests call `StateStore.record_sent(event, route, now)`.
+
+For the first matching route, suppression reasons take precedence in this order:
+
+1. `deduped`: `(route, repo, branch, head_sha, state)` was already sent within
+   the retained 24-hour history. A later repeat on the same commit is
+   intentionally suppressed.
+2. `cooldown`: the route sent inside its cooldown window. Without `head_sha`,
+   there is no permanent dedupe: a repeat is eligible after cooldown, subject
+   to the hourly cap.
+3. `hourly_cap`: the route/repo/branch reached its rolling hourly limit.
+
+All three set `would_send: false`; the CLI still always reports `sent: false`.
+A suppressed first match does not fall through to another route.
+Time uses injected wall-clock seconds, not the event's timestamp.
+
+Writes use a sidecar advisory lock and an atomic same-directory replacement.
+The store creates its directory as `0700`, and state, lock, and temporary
+files as `0600`, never by a later chmod. Existing group/world-accessible
+state files are refused. Writes also refuse an accessible containing
+directory or lock file; use a private directory for `--state`.
+On write, records aged 24 hours or more are removed, then only the newest
+1000 remain. Reads ignore expired records without rewriting the file.
+Stored fields are only route name, repo, branch, head SHA, state, and send
+timestamp — never destination URLs, workspace paths, or terminal text.
+
+Corrupt, unreadable, or unsafe state fails closed: exit `2`, no decision on
+stdout, and generic stderr `{"error": "could not read or update state"}`.
+Inspect the selected `--state` path (or the default above) privately and repair
+it before retrying; contents and paths are intentionally not echoed.
+The store targets Linux and macOS (`fcntl.flock`); Windows is unsupported.
+
 ## Development
 
 Python 3.11+ is required. No dependencies or installation are needed.
@@ -109,7 +154,9 @@ Run the single verification command from the repository root:
 ./verify
 ```
 
-This runs the core and CLI unit tests. There is no separate build or
+This runs the core, CLI, and state unit tests. For focused state verification,
+run `python3 -m unittest tests.test_state -v`.
+There is no separate build or
 typecheck step, and no plugin manifest to validate yet.
 
 Agent and review rules: [AGENTS.md](AGENTS.md). Implementation checklist:

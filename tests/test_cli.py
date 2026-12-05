@@ -18,6 +18,13 @@ NO_MATCH = {"rule": None, "would_send": False, "reason": "no_rule_matched", "sen
 
 
 class CLITests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        environment = patch.dict("os.environ", {"XDG_STATE_HOME": directory.name})
+        environment.start()
+        self.addCleanup(environment.stop)
+
     def invoke(self, argv, stdin=PUBLIC_EVENT):
         stdout, stderr = io.StringIO(), io.StringIO()
         with (

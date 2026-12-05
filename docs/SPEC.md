@@ -65,18 +65,60 @@ Guarantees from day one:
 2. **Start-screen filter.** Do not alert a `done` that is only the agent’s
    start screen, with no reply and no question. This is product behavior,
    not an Orca API. The adapter supplies optional terminal-tail text.
-3. **Dedupe** on `(repo, branch, head_sha, state)` and, when present, a
-   terminal or session id. If `head_sha` cannot be read, degrade explicitly
-   (for example `(repo, branch, state)` plus cooldown) and document it.
-4. **Cooldown** per route, plus a cap on sends per branch per hour.
+3. **Dedupe** on `(route, repo, branch, head_sha, state)`, until the record
+   expires after 24 hours or is pruned by the 1000-entry bound. Terminal and
+   session IDs are not part of this key. If `head_sha` is missing, do not
+   dedupe permanently: suppress inside the route cooldown, then allow the
+   repeat subject to the hourly cap.
+4. **Cooldown** across all repos and branches of a route, plus a rolling
+   3600-second cap per `(route, repo, branch)`. Optional route fields:
+   `cooldown_seconds` (integer ≥ 0, default 300; 0 disables cooldown) and
+   `max_per_branch_hour` (integer ≥ 1, default 6). Booleans, floats, and
+   unknown fields are rejected.
 5. **Circuit breaker** per route: after N consecutive HTTP failures, open
    the circuit for a period, log (without secrets), and do not retry in a
    burst. This is hookroute design, not an Orca API.
 6. **CLI `--dry-run`.** Print which rule matched and why a send would or
    would not happen, with no POST.
 
-The core is a library plus a stateless CLI (`hookroute event --dry-run`,
+The core is a library plus a decision-only CLI (`hookroute event --dry-run`,
 JSON on stdin). Hookroute itself does not run a background process.
+
+### Local send history (implemented in #3)
+
+`hookroute/state.py` provides `StateStore(path=None)` and
+`record_sent(event, route, now)` as a store method. `now` is injected
+wall-clock time in seconds, not the event timestamp. Only tests call
+`record_sent` until delivery is implemented; recording and deciding are
+separate operations, not an atomic send reservation.
+
+The JSON file defaults to `$XDG_STATE_HOME/hookroute/state.json` or
+`~/.local/state/hookroute/state.json`; the CLI accepts `--state PATH`.
+New containing directories use mode `0700`; state, sidecar lock, and
+temporary files use `0600`, set at creation rather than chmod afterwards.
+Group/world-accessible state files are refused; writes also refuse an
+accessible containing directory or sidecar lock.
+Each read-modify-write holds an advisory `fcntl.flock` on the sidecar,
+then writes a same-directory temporary file and uses `os.replace`.
+This store targets Linux/macOS; Windows is out of scope.
+
+Persist only route name, repo, branch, head_sha, state, and send timestamp.
+No URL, workspace path, terminal text, or secret belongs in the state.
+SHA comparison is case-insensitive. Each write removes records aged
+24 hours or more and retains at most the newest 1000 entries. Reads
+ignore expired records but never prune the file.
+
+After the first full route match, evaluate `deduped`, then `cooldown`,
+then `hourly_cap`; each means `would_send: false`, with no fallthrough
+to later routes. Window boundaries are exclusive: a send exactly 300
+seconds old no longer counts for a 300-second cooldown, and one exactly
+3600 seconds old no longer counts toward the hourly cap.
+Both CLI modes read history without writing anything, including locks or
+directories. Missing state means empty history. Corrupt, unreadable, or
+unsafe state fails closed even if no rule matches: exit 2, empty stdout,
+and generic stderr `{"error": "could not read or update state"}`. The CLI
+does not echo the path or contents; inspect the selected state path
+privately and repair it before retrying.
 
 ### Orca plugin
 
@@ -198,10 +240,10 @@ also work. The MVP uses a local load only.
 1. **Core + CLI `--dry-run`.** Parse `routes.toml`, match, print the
    decision, no HTTP. Unit tests. Introduce the first `verify` command
    (test runner).
-2. **Dedupe, cooldown, circuit breaker, persistence.** File mode `0600`
+2. **Dedupe, cooldown, hourly cap, persistence (#3).** File mode `0600`
    for the CLI; a store interface the Orca plugin later backs with
-   `storage:own`. Tests for the tuple, cooldown, breaker, and secret-free
-   logs.
+   `storage:own`. Tests for the tuple, cooldown, cap, and secret-free state.
+   HTTP and circuit breaking follow in separate issues.
 3. **Orca plugin.** Manifest, `activate`, events, settings, secrets,
    `orca plugin validate .` green, worker tests against a mocked host.
 4. **OpenCode adapter + start-screen filter + local usage docs.** Start
