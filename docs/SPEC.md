@@ -23,19 +23,20 @@ service.
 ## Architecture
 
 Three layers. The core does not import Orca or OpenCode APIs. Each adapter
-translates a native event into a canonical event and calls the core. The core
-decides; the adapter performs the HTTP call.
+translates a native event into a canonical event and invokes the hookroute
+CLI. The CLI is the single engine: it decides, applies dedupe, cooldown and
+the circuit breaker, resolves the secret, and performs the HTTP call.
 
 ```
 native event (Orca / OpenCode / CLI)
         │
         ▼
-  thin adapter  ──►  core router  ──►  match + dedupe + cooldown + breaker?
-        │                    │
-        │                    ├─ no  → silence (no HTTP)
-        │                    └─ yes → adapter POSTs
+  thin adapter  ──►  hookroute CLI  ──►  match + dedupe + cooldown + breaker?
+                             │
+                             ├─ no  → silence (no HTTP)
+                             └─ yes → CLI POSTs
         ▼
-  secrets from the host secret store, the environment, or a 0600 file
+  secrets from the environment or a 0600 file (never from versioned config)
 ```
 
 Canonical event (design, not an Orca type): `repo`, `workspace` / path,
@@ -44,16 +45,17 @@ as `pr_open`, and a timestamp.
 
 ### Core router
 
-Versionable rules, planned as `routes.toml` (Orca settings may mirror the
-same fields):
+Versionable rules in `routes.toml`. Orca settings point at that file and a
+few flags; they do not duplicate the route table:
 
 - match on folder, git remote, or repository / workspace name;
 - filter on state (`working`, `blocked`, `waiting`, `done` — Orca’s official
   vocabulary);
 - optional condition, for example `pr_open`, implemented as a local `git` /
   `gh` check, not as an Orca API;
-- destination: webhook URL **without** the secret. A `SecretResolver`
-  supplies the secret at send time.
+- destination: webhook URL **without** the secret. The CLI supplies the
+  secret at send time from `secret_env` or a mode-`0600` `secret_file`.
+  The webhook authenticates with an `Authorization: Bearer <secret>` header.
 
 Guarantees from day one:
 
@@ -75,8 +77,10 @@ Guarantees from day one:
 6. **CLI `--dry-run`.** Print which rule matched and why a send would or
    would not happen, with no POST.
 
-The core is a library plus a stateless CLI (`hookroute event --dry-run`,
-JSON on stdin). Hookroute itself does not run a background process.
+The core is a library plus a CLI (`hookroute event --dry-run` or, once
+delivery exists, `--send`; JSON on stdin). Hookroute itself does not run a
+background process. Adapters do not import the Python core; they invoke
+the CLI.
 
 ### Orca plugin
 
@@ -94,14 +98,16 @@ The worker’s **default export** is `activate(orca)` (a named
 - may read the terminal tail with `terminal.read` (host API 1.3) for the
   start-screen filter — set `engines.orca` to `>=1.4.247`, or feature-detect
   with `orca.host.has('terminal.read')`;
-- calls the core and, on a match, POSTs using a secret from `secrets:own`;
-- persists dedupe and cooldown in `storage:own`.
+- invokes the hookroute CLI (`hookroute event --send`), which decides and,
+  on a match, POSTs. The CLI reads the secret from a mode-`0600` file named
+  by the route's `secret_file` (the worker does not inherit Orca's
+  environment, so `secret_env` is not available to it);
+- does not persist dedupe or cooldown itself; that state lives in the CLI's
+  `0600` state file, shared with other adapters.
 
-Declare settings for routes, enabled states, cooldown, and flags. Never
-store a token or `Authorization` value in a setting: if one is pasted, move
-it to `secrets:own` and clear the setting. If `secrets.protection` returns
-`unavailable` (no OS keyring, or Linux `basic_text`), `secrets.set` fails —
-surface that in logs or settings and do not write the secret into the repo.
+Declare settings for the routes file path, the hookroute binary, a dry-run
+flag, and a settle delay. Never store a token or `Authorization` value in a
+setting. Do not request `secrets:own` or `storage:own`.
 
 A routes panel is out of scope for the MVP; Settings is enough.
 
@@ -121,8 +127,8 @@ Verified minimum for the MVP:
 | Manifest | `manifestVersion: 2`, `execution: "trusted-worker"`, `id`, `name`, `version`, `engines.orca`, `pluginApi: 1`, `main`, `contributes`, `capabilities` |
 | `main` | `.js` / `.mjs`, or `.ts` / `.mts` (TypeScript needs `engines.orca` `>=1.4.246`) |
 | `contributes.events` | `[{ "on": "agent.status.changed" }]` |
-| `contributes.settings` | Routes, states, cooldown, flags (no secrets) |
-| Capabilities | `agent:read`, `workspace:read`, `terminal:read`, `settings:own`, `secrets:own`, `storage:own` — and no more for the MVP |
+| `contributes.settings` | Routes file path, hookroute binary, dry-run flag, settle delay (no secrets) |
+| Capabilities | `agent:read`, `workspace:read`, `terminal:read`, `settings:own` — and no more for the MVP |
 | Worker API | Default export `activate(orca)`; optional `deactivate()` to flush state |
 | Event payload | `state` is `working` \| `blocked` \| `waiting` \| `done`; `terminalId` is optional; `paneKey` is **not** (yet) a terminal id accepted by `terminal.sendText` or `terminal.read` |
 
@@ -138,8 +144,8 @@ commands and the docs above.
 
 **Official gaps** (do not invent; record evidence in the issue):
 
-- Exact worker idle timeout is undocumented; persist state in `storage:own`
-  anyway.
+- Exact worker idle timeout is undocumented; persist send state in the
+  CLI's `0600` state file, not in the worker process.
 - If `terminalId` is missing from an event, do not guess; skip the
   start-screen filter and say so in the log.
 - `pr_open` is a local check, not an Orca API.
@@ -154,17 +160,18 @@ Same core. Official load paths:
 
 The adapter is an OpenCode v2 plugin (`Plugin.define` from
 [`@opencode/plugin`](https://www.npmjs.com/package/@opencode/plugin)). It
-translates native events into the canonical event. The official event
-documented for “the session went idle” is `session.idle`, via
-`ctx.event.subscribe`. OpenCode docs do **not** define a one-to-one mapping
-onto Orca’s `working` / `blocked` / `waiting` / `done`. That mapping is
-adapter work and must be verified with evidence in the OpenCode issue.
+translates native events into the canonical event and invokes the hookroute
+CLI; it does not POST itself. The official event documented for “the session
+went idle” is `session.idle`, via `ctx.event.subscribe`. OpenCode docs do
+**not** define a one-to-one mapping onto Orca’s `working` / `blocked` /
+`waiting` / `done`. That mapping is adapter work and must be verified with
+evidence in the OpenCode issue.
 
 Docs: [Building plugins](https://opencode.ai/docs/build/plugins),
 [Configure plugins](https://opencode.ai/docs/plugins/).
 
-The CLI is the `--dry-run` entry point and, later, a way to attach a third
-harness without changing the core.
+The CLI is the engine: `--dry-run` for a decision, `--send` for delivery,
+and the way to attach a third harness without changing the core.
 
 ## Publishing (later)
 
@@ -199,11 +206,11 @@ also work. The MVP uses a local load only.
    decision, no HTTP. Unit tests. Introduce the first `verify` command
    (test runner).
 2. **Dedupe, cooldown, circuit breaker, persistence.** File mode `0600`
-   for the CLI; a store interface the Orca plugin later backs with
-   `storage:own`. Tests for the tuple, cooldown, breaker, and secret-free
-   logs.
-3. **Orca plugin.** Manifest, `activate`, events, settings, secrets,
-   `orca plugin validate .` green, worker tests against a mocked host.
+   for the CLI state store, shared by every adapter. Tests for the tuple,
+   cooldown, breaker, and secret-free logs.
+3. **Orca plugin.** Manifest, `activate`, events, settings (no secrets),
+   spawn the CLI, `orca plugin validate .` green, worker tests against a
+   mocked host.
 4. **OpenCode adapter + start-screen filter + local usage docs.** Start
    from `session.idle`. Document, with evidence, which states could be
    mapped. The start-screen filter sits behind a “tail text” interface used
