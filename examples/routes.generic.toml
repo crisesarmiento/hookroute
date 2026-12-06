@@ -1,0 +1,17 @@
+# Routes are checked in order: first match wins.
+# All selectors within a route must match (AND).
+# Receiver URLs and secret file paths are placeholders. Dry-run does not read the secret files.
+[[routes]]
+name = "review-ready"
+repo = "project-a"
+states = ["done"]
+pr_open = true
+url = "https://receiver-a.example.invalid/hook"
+secret_file = "/path/to/replace/receiver-a.secret"
+
+[[routes]]
+name = "needs-attention"
+repo = "project-b"
+states = ["waiting", "blocked"]
+url = "https://receiver-b.example.invalid/hook"
+secret_file = "/path/to/replace/receiver-b.secret"

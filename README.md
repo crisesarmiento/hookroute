@@ -194,6 +194,8 @@ may not report meaningful ownership or modes.
 
 The sample [`routes.toml`](routes.toml) and
 [`examples/event.json`](examples/event.json) are safe local examples.
+For two independent flows, see [`examples/routes.generic.toml`](examples/routes.generic.toml),
+the [route field reference](docs/ROUTES.md), and the [exact POST payload](docs/PAYLOAD.md).
 Each `[[routes]]` entry has a unique `name`, a `states` array, a `url`, and
 at least one selector: `folder`, `git_remote`, `repo`, or `workspace`.
 Selectors in the same rule are combined with **AND**; rules are evaluated

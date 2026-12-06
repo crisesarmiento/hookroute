@@ -1,0 +1,9 @@
+{
+  "repo": "project-a",
+  "workspace": "project-a-example",
+  "workspace_path": "/work/project-a/example",
+  "branch": "feature/example",
+  "state": "done",
+  "timestamp": "2026-07-03T12:00:00Z",
+  "pr_open": true
+}
