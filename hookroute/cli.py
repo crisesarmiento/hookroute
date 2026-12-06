@@ -10,6 +10,7 @@ from pathlib import Path
 from .core import Decision, InputError, decide
 from .breaker import BreakerStore
 from .parsing import parse_event, parse_routes
+from .pr_resolver import resolve_pr_open
 from .state import StateStore
 from .send import post, resolve_secret
 
@@ -43,6 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     event.add_argument("--routes", default="routes.toml", metavar="PATH", help="TOML route file")
     event.add_argument("--file", metavar="PATH", help="JSON event file (default: stdin)")
     event.add_argument("--state", metavar="PATH", help="private JSON send history")
+    event.add_argument("--check-pr", action="store_true", help="look up missing PR status with gh")
     status = commands.add_parser("status", allow_abbrev=False, help="show read-only breaker status")
     status.add_argument("--routes", default="routes.toml", metavar="PATH")
     status.add_argument("--state", metavar="PATH")
@@ -59,6 +61,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         canonical = parse_event(_read(args.file, "could not read event"))
         decision = decide(canonical, routes,
+                          pr_open_resolver=resolve_pr_open if args.check_pr else None,
                           state_store=store, now=time.time())
         sent, http_status = False, None
         reason = decision.reason
