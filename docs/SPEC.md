@@ -51,8 +51,8 @@ few flags; they do not duplicate the route table:
 - match on folder, git remote, or repository / workspace name;
 - filter on state (`working`, `blocked`, `waiting`, `done` — Orca’s official
   vocabulary);
-- optional condition, for example `pr_open`, implemented as a local `git` /
-  `gh` check, not as an Orca API;
+- optional condition, for example `pr_open`, implemented as an opt-in local
+  `gh` check, not as an Orca API (no `git` fallback);
 - destination: webhook URL **without** the secret. The CLI supplies the
   secret at send time from `secret_env` or a mode-`0600` `secret_file`.
   The webhook authenticates with an `Authorization: Bearer <secret>` header.
@@ -89,6 +89,30 @@ The core is a library plus a CLI (`hookroute event --dry-run` or, once
 delivery exists, `--send`; JSON on stdin). Hookroute itself does not run a
 background process. Adapters do not import the Python core; they invoke
 the CLI.
+
+### Optional PR check (implemented in #10)
+
+`hookroute event --check-pr` injects the CLI resolver into the existing lazy
+core protocol. It runs only after all other selectors match a route requiring
+`pr_open`, when the event's value is missing; an explicit event boolean wins.
+At most one lookup runs per event. Without the flag there is no subprocess.
+`status` remains breaker-only and never invokes `gh`.
+
+Run `gh pr list --head <branch> --state open --json number --limit 1` as an
+argument list, without a shell, in the existing event `workspace_path`.
+Use the user's authenticated `gh` on `PATH`, inherited environment plus
+`GH_PROMPT_DISABLED=1`, and a 10-second timeout. Validate the branch against
+`[A-Za-z0-9._/@+-]+`, rejecting a leading `-`, before invoking anything.
+`[]` means false; a nonempty list means true, including draft PRs.
+Missing executable/directory, command failure (including expired login or rate
+limits), timeout, invalid branch, or malformed/non-list JSON means unknown.
+The existing `pr_open_unknown` reason applies when no other rule matches.
+Never echo/log child stdout, stderr, or repository URLs. No direct GitHub API,
+fork PR lookup, or `git` fallback.
+
+This value is an instant snapshot, never persisted in send history or breaker
+state. A PR opened later does not resend an already-sent tuple with the same
+`head_sha` while dedupe retains it.
 
 ### Local send history (implemented in #3)
 

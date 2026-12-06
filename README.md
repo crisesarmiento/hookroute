@@ -121,8 +121,8 @@ are rejected.
 - `states` accepts `working`, `blocked`, `waiting`, and `done`.
 - Optional `pr_open = true` or `false` requires a known matching boolean.
   Unknown does not match either value. The core accepts an injected resolver
-  for local checks; the CLI only uses the event's optional `pr_open` and
-  does not invoke `git` or `gh`.
+  for local checks; the CLI uses the event's optional `pr_open` first.
+  Opt in to a lookup for missing values with `--check-pr` (see below).
 - Optional `cooldown_seconds` is an integer ≥ 0 (default `300`); `0` disables
   the cooldown. It applies across all repos and branches of the same route.
 - Optional `max_per_branch_hour` is an integer ≥ 1 (default `6`), counted
@@ -140,6 +140,36 @@ or secret-bearing paths. The parser rejects credentials, query strings, and
 fragments; it cannot determine whether an arbitrary path contains a secret.
 Do not put tokens or headers in this format. Destination URLs and event
 metadata are never included in CLI decisions.
+
+### Optional open-PR lookup
+
+```sh
+./bin/hookroute event --dry-run --check-pr --file /private/event.json
+```
+
+Off by default. With `--check-pr`, the CLI invokes
+`gh pr list --head <branch> --state open --json number --limit 1` only when
+a route matches every other selector, requires `pr_open`, and the event
+does not already supply it. At most one lookup runs per event. The committed
+`examples/event.json` already has `pr_open: true`, so it never triggers a lookup.
+`status` never invokes `gh`.
+
+The command runs without a shell in the event's existing `workspace_path`,
+using `gh` from `PATH`, the user's existing authentication, a 10-second timeout,
+and `GH_PROMPT_DISABLED=1`. Branch names must match `[A-Za-z0-9._/@+-]+`
+and must not start with `-`. An empty JSON list means false; a nonempty list
+means true. **Draft PRs count as open.** Fork PR lookup is not supported.
+There is no `git` fallback or direct GitHub API call.
+
+Missing `gh`, an invalid branch or directory, failed command, timeout, or bad
+JSON leaves the value unknown (`pr_open_unknown` when no other route matches).
+Expired login and rate limits also degrade to unknown; check authentication
+privately with `gh auth status`. Child stdout/stderr and repository URLs are
+never echoed or logged.
+
+The lookup is a snapshot, not persisted in send history or breaker state.
+Opening a PR afterwards does not resend an already-sent dedupe tuple with the
+same `head_sha`; normal history expiry and pruning still apply.
 
 ### Private send history
 
