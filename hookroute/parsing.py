@@ -70,7 +70,7 @@ def parse_routes(source: str) -> tuple[Route, ...]:
     required = {"name", "states", "url"}
     optional = {"folder", "git_remote", "repo", "workspace", "pr_open",
                 "cooldown_seconds", "max_per_branch_hour", "secret_file", "secret_env",
-                "secret_header", "timeout_seconds"}
+                "secret_header", "timeout_seconds", "breaker_failures", "breaker_open_seconds"}
     for entry in data["routes"]:
         if not isinstance(entry, dict) or not required <= entry.keys() or entry.keys() - required - optional:
             raise InputError("invalid route fields")
