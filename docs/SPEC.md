@@ -124,6 +124,30 @@ wall-clock time in seconds, not the event timestamp. The CLI calls
 `record_sent` only after a 2xx delivery; recording and deciding are
 separate operations, not an atomic send reservation.
 
+Delivery is **at-least-once**, not exactly-once. After a 2xx, if `record_sent`
+raises `StateError`, the CLI retries that write once with the same send
+timestamp, never repeating the POST. If the retry succeeds, exit `0` and the
+existing success JSON are unchanged. If both writes fail, exit `4`, with one
+stdout decision object retaining `rule`, `would_send`, `reason: "sent"`,
+`sent: true`, and `http_status`, plus `state_saved: false`. Stderr is
+`{"error": "hookroute: could not write state file <path>"}`: only the state
+path, never contents, tokens, headers, or exception details.
+Decision-only and dry-run output do not gain a `state_saved` field.
+All callers, including future adapters, must treat exit `4` as delivered
+and **must not retry the send**. Repeated events while state is broken, or
+callers ignoring exit `4`, can still cause duplicates. Other state/input
+errors retain exit `2` with empty stdout; the retry is scoped only to
+`record_sent` after a confirmed 2xx.
+
+Secret exit codes are unchanged: an absent, empty, or invalid `secret_env`
+value produces `reason: "secret_unavailable"`, `sent: false`, exit `0`,
+empty stderr, no HTTP, and no state writes (fail-soft). An unusable
+`secret_file` produces exit `2`, empty stdout, no HTTP or state writes,
+and stderr `{"error": "hookroute: secret file <path> is unreadable or has unsafe permissions"}`
+(fail-closed), with no contents or underlying exception details.
+See the caller-agnostic [CLI exit-code table](../README.md#cli-exit-codes)
+for exit `3` (`send_failed`) and caller retry guidance.
+
 The JSON file defaults to `$XDG_STATE_HOME/hookroute/state.json` or
 `~/.local/state/hookroute/state.json`; the CLI accepts `--state PATH`.
 New containing directories use mode `0700`; state, sidecar lock, and

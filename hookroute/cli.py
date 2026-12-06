@@ -11,7 +11,7 @@ from .core import Decision, InputError, decide
 from .breaker import BreakerStore
 from .parsing import parse_event, parse_routes
 from .pr_resolver import resolve_pr_open
-from .state import StateStore
+from .state import StateError, StateStore
 from .send import post, resolve_secret
 
 
@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
                           pr_open_resolver=resolve_pr_open if args.check_pr else None,
                           state_store=store, now=time.time())
         sent, http_status = False, None
+        state_saved = True
         reason = decision.reason
         if decision.would_send:
             route = next(route for route in routes if route.name == decision.rule)
@@ -90,9 +91,24 @@ def main(argv: list[str] | None = None) -> int:
                         if opened is not None:
                             print(json.dumps({"circuit_open": opened}), file=sys.stderr)
                         if sent:
-                            store.record_sent(canonical, route, time.time())
+                            now = time.time()
+                            try:
+                                store.record_sent(canonical, route, now)
+                            except StateError:
+                                try:
+                                    store.record_sent(canonical, route, now)
+                                except StateError:
+                                    state_saved = False
+                                    print(json.dumps({"error":
+                                        f"hookroute: could not write state file {store.path}"}),
+                                        file=sys.stderr)
     except InputError as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
         return 2
-    print(json.dumps({**asdict(decision), "sent": sent, "http_status": http_status, "reason": reason}))
+    result = {**asdict(decision), "sent": sent, "http_status": http_status, "reason": reason}
+    if not state_saved:
+        result["state_saved"] = False
+    print(json.dumps(result))
+    if not state_saved:
+        return 4
     return 3 if reason == "send_failed" else 0

@@ -22,7 +22,7 @@ from hookroute.cli import main
 from hookroute.core import InputError
 from hookroute.parsing import parse_event, parse_routes
 from hookroute.send import post, resolve_secret
-from hookroute.state import StateStore
+from hookroute.state import StateError, StateStore
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -138,6 +138,57 @@ class SendTests(unittest.TestCase):
                 )}, "timestamp": EVENT["timestamp"].replace("Z", "+00:00"),
             })
             self.assertEqual(len(StateStore(self.state).read()), 1)
+
+    def test_sent_but_state_write_fails_twice(self):
+        with Receiver() as receiver:
+            self.configure(receiver.url)
+            self.state.write_text("[]")
+            self.state.chmod(0o600)
+            original = self.state.read_bytes()
+            # Even exception details containing private markers must not escape.
+            failure = StateError(Path(self.url + " " + self.header_value))
+            failure.__cause__ = OSError(self.secret)
+            with patch.object(StateStore, "record_sent", side_effect=failure) as record:
+                code, result, err = self.invoke()
+            self.assertEqual(record.call_count, 2)
+            self.assertEqual(code, 4)
+            self.assertEqual(result, {
+                "rule": "test", "would_send": True, "reason": "sent",
+                "sent": True, "http_status": 204, "state_saved": False,
+            })
+            self.assertEqual(json.loads(err), {
+                "error": f"hookroute: could not write state file {self.state}",
+            })
+            self.assertEqual(len(receiver.requests), 1)
+            self.assertEqual(self.state.read_bytes(), original)
+
+    def test_sent_state_write_retries_once_and_recovers(self):
+        with Receiver() as receiver:
+            self.configure(receiver.url)
+            original_record = StateStore.record_sent
+            attempts = 0
+
+            def record_with_first_failure(store, event, route, now):
+                nonlocal attempts
+                attempts += 1
+                if attempts == 1:
+                    raise StateError()
+                return original_record(store, event, route, now)
+
+            with patch.object(StateStore, "record_sent", autospec=True,
+                              side_effect=record_with_first_failure) as record:
+                code, result, err = self.invoke()
+            self.assertEqual(record.call_count, 2)
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(result, {
+                "rule": "test", "would_send": True, "reason": "sent",
+                "sent": True, "http_status": 204,
+            })
+            self.assertEqual(len(StateStore(self.state).read()), 1)
+            code, result, err = self.invoke()
+            self.assertEqual((code, result["reason"], result["sent"], err),
+                             (0, "deduped", False, ""))
+            self.assertEqual(len(receiver.requests), 1)
 
     def test_file_secret_and_custom_header(self):
         secret_file = self.root / "synthetic-secret"
