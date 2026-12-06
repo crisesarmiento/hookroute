@@ -295,12 +295,18 @@ A suppressed first match does not fall through to another route.
 Time uses injected wall-clock seconds, not the event's timestamp.
 
 Writes use a sidecar advisory lock and an atomic same-directory replacement.
-All locks use nonblocking `fcntl.flock` attempts with a **3-second maximum
-wait per lock**, measured by a monotonic clock. The CLI holds the send-history
+All locks use nonblocking `fcntl.flock` attempts with a **60-second maximum
+wait per lock**, measured by a monotonic clock: twice the maximum allowed
+`timeout_seconds` (30 seconds), derived from the same constant that validates
+send timeouts. The extra send-time-sized margin allows for state writes and
+scheduling, so a concurrent invocation can wait for an in-flight POST and then
+dedupe normally with exit `0`. The CLI holds the send-history
 writer lock before the eligibility recheck and POST through history recording,
 inside the existing route guard. If a lock wait expires before sending, no
-POST occurs: exit `2`, empty stdout, and a stderr error identifying only the
-state path, never event contents or lock/transport exception details.
+POST occurs: exit `2`, empty stdout, and stderr
+`{"error": "hookroute: state locked <path>"}`. Lock contention is not reported
+as corrupt state. The error identifies only the state path, never event contents
+or lock/transport exception details.
 Repair the state/lock contention rather than blindly retrying a send.
 After a confirmed 2xx, a failed history lock/write still gets one write retry,
 then exit `4` with no second POST.

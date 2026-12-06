@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import get_ident
 
 from .core import Route
-from .state import StateError, StateStore, _private, _timestamp, _unique, file_lock
+from .state import StateError, StateLockedError, StateStore, _private, _timestamp, _unique, file_lock
 
 
 def _empty() -> dict:
@@ -108,6 +108,8 @@ class BreakerStore(StateStore):
                 temporary = None
                 return {"route": route.name, "consecutive_failures": record["consecutive_failures"],
                         "open_until": record["open_until"]} if opened else None
+        except StateLockedError:
+            raise
         except (OSError, ValueError, TypeError, RecursionError, OverflowError):
             raise StateError(self.path) from None
         finally:

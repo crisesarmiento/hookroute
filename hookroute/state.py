@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import get_ident
 
-from .core import Event, InputError, Route, State, _text
+from .core import MAX_SEND_TIMEOUT_SECONDS, Event, InputError, Route, State, _text
 
 
 class StateError(InputError):
@@ -22,7 +22,13 @@ class StateError(InputError):
         super().__init__(message)
 
 
-LOCK_TIMEOUT_SECONDS = 3.0
+# Allow the longest configured send plus an equal margin for state writes/scheduling.
+LOCK_TIMEOUT_SECONDS = 2 * MAX_SEND_TIMEOUT_SECONDS
+
+
+class StateLockedError(StateError):
+    def __init__(self, path: Path) -> None:
+        InputError.__init__(self, f"hookroute: state locked {path}")
 
 
 class StatePersistenceError(StateError):
@@ -59,7 +65,7 @@ def file_lock(path: Path, state_path: Path, *, timeout: float | None = None):
                 except BlockingIOError:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        raise StateError(state_path) from None
+                        raise StateLockedError(state_path) from None
                     time.sleep(min(0.01, remaining))
             yield
     except StateError:
@@ -200,6 +206,8 @@ class StateStore:
                     os.fsync(target.fileno())
                 os.replace(temporary, self.path)
                 temporary = None
+        except StateLockedError:
+            raise
         except (OSError, ValueError, TypeError, RecursionError, OverflowError):
             raise StateError() from None
         finally:

@@ -113,10 +113,16 @@ object ID), `git_remote`, and boolean `pr_open`. Running outside a Git repo
 does not make branch/path optional; generic non-Git events are out of scope.
 
 All state/breaker locks use `LOCK_EX | LOCK_NB` with retries up to a
-monotonic deadline (3 seconds per lock). The existing route guard encloses
+monotonic deadline (60 seconds per lock: twice the maximum allowed send timeout
+of 30 seconds, derived from the same validation constant). The equal margin
+allows for state writes and scheduling; a concurrent send can finish and the
+waiting invocation rechecks history and dedupes with exit 0.
+The existing route guard encloses
 the shared history writer lock, recheck, POST, and `record_sent`; the history
 lock is reused during recording, not reacquired. A pre-send timeout is
-fail-closed: no POST, exit 2, empty stdout, path-only state error on stderr.
+fail-closed: no POST, exit 2, empty stdout, and
+`{"error": "hookroute: state locked <path>"}` on stderr, never a false
+corruption error.
 The existing single write retry and exit 4 contract after 2xx remain intact.
 The breaker write lock is acquired before POST as well. A failed breaker
 write after 2xx still attempts history recording and reports incomplete

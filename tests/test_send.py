@@ -21,10 +21,10 @@ from urllib.error import URLError
 
 from hookroute import __version__
 from hookroute.cli import main
-from hookroute.core import InputError
+from hookroute.core import MAX_SEND_TIMEOUT_SECONDS, InputError
 from hookroute.parsing import parse_event, parse_routes
 from hookroute.send import post, resolve_secret
-from hookroute.state import StateError, StateStore
+from hookroute.state import LOCK_TIMEOUT_SECONDS, StateError, StateStore
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,12 +35,14 @@ EVENT["head_sha"] = "a" * 40
 class Receiver:
     def __init__(self, status=204, location=None, delay=0, response_body=b""):
         self.requests = []
+        self.request_received = threading.Event()
         receiver = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 receiver.requests.append((self.path, dict(self.headers), json.loads(body)))
+                receiver.request_received.set()
                 time.sleep(delay)
                 self.send_response(status)
                 if location:
@@ -141,6 +143,50 @@ class SendTests(unittest.TestCase):
             })
             self.assertEqual(len(StateStore(self.state).read()), 1)
 
+    def test_slow_send_concurrent_cli_waits_then_dedupes(self):
+        with Receiver(delay=5) as receiver:
+            self.configure(receiver.url)
+            event_file = self.root / "event.json"
+            event_file.write_text(json.dumps(EVENT))
+            command = [
+                sys.executable, "-m", "hookroute", "event", "--send",
+                "--routes", str(self.routes), "--state", str(self.state),
+                "--file", str(event_file),
+            ]
+            processes = []
+            try:
+                first = subprocess.Popen(command, cwd=ROOT, text=True,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                processes.append(first)
+                self.assertTrue(receiver.request_received.wait(timeout=5), "first POST not received")
+                second = subprocess.Popen(command, cwd=ROOT, text=True,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                processes.append(second)
+                results = []
+                for process in processes:
+                    out, err = process.communicate(timeout=15)
+                    self.assert_private(out + err)
+                    self.assertEqual((process.returncode, err), (0, ""))
+                    results.append(json.loads(out))
+                self.assertEqual((results[0]["reason"], results[0]["sent"]), ("sent", True))
+                self.assertEqual((results[1]["reason"], results[1]["sent"]), ("deduped", False))
+                self.assertEqual(len(receiver.requests), 1)
+                self.assertEqual(len(StateStore(self.state).read()), 1)
+            finally:
+                for process in processes:
+                    if process.poll() is None:
+                        process.kill()
+                    process.communicate()
+
+    def test_lock_wait_outlasts_maximum_configured_send_timeout(self):
+        self.assertEqual(LOCK_TIMEOUT_SECONDS, 2 * MAX_SEND_TIMEOUT_SECONDS)
+        base = ('[[routes]]\nname = "test"\nrepo = "demo"\nstates = ["done"]\n'
+                'url = "https://receiver.invalid/hook"\n')
+        self.assertEqual(parse_routes(base + f"timeout_seconds = {MAX_SEND_TIMEOUT_SECONDS}\n")[0]
+                         .timeout_seconds, MAX_SEND_TIMEOUT_SECONDS)
+        with self.assertRaises(InputError):
+            parse_routes(base + f"timeout_seconds = {MAX_SEND_TIMEOUT_SECONDS + 1}\n")
+
     def test_output_never_contains_event_or_destination_content(self):
         event = EVENT | {
             "repo": "private-repo-sentinel-7c2d",
@@ -197,7 +243,7 @@ class SendTests(unittest.TestCase):
                             code, result, err = self.invoke()
                         self.assertEqual((code, result), (2, None))
                         self.assertEqual(json.loads(err), {"error":
-                            f"hookroute: state file {error_path} is corrupt or unreadable"})
+                            f"hookroute: state locked {error_path}"})
                         self.assertTrue(sleep.called)
                         self.assertEqual(len(receiver.requests), 0)
                         self.assertFalse(self.state.exists())

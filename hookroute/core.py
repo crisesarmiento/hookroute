@@ -11,6 +11,9 @@ from typing import Protocol
 from urllib.parse import urlsplit
 
 
+MAX_SEND_TIMEOUT_SECONDS = 30
+
+
 class InputError(ValueError):
     """A validation error with a static message safe for CLI output."""
 
@@ -157,8 +160,11 @@ class Route:
             "connection", "transfer-encoding", "proxy-authorization",
         }:
             raise InputError("secret_header conflicts with transport headers")
-        if type(self.timeout_seconds) is not int or not 1 <= self.timeout_seconds <= 30:
-            raise InputError("timeout_seconds must be an integer from 1 to 30")
+        if (type(self.timeout_seconds) is not int
+                or not 1 <= self.timeout_seconds <= MAX_SEND_TIMEOUT_SECONDS):
+            raise InputError(
+                f"timeout_seconds must be an integer from 1 to {MAX_SEND_TIMEOUT_SECONDS}"
+            )
         url = urlsplit(self.url)
         if url.scheme == "http" and (
             self.secret_file is not None or self.secret_env is not None
