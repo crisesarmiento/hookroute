@@ -90,6 +90,53 @@ delivery exists, `--send`; JSON on stdin). Hookroute itself does not run a
 background process. Adapters do not import the Python core; they invoke
 the CLI.
 
+### Standalone CLI and versioned contract (#24)
+
+The CLI is usable without Orca or cstack; the Orca plugin and OpenCode hook
+remain future adapters, not implemented prerequisites. `pyproject.toml`
+defines the `hookroute = "hookroute.cli:main"` console script, Python >=3.11,
+MIT licensing, and no runtime dependencies. Setuptools is build-only and
+derives the package version from `hookroute.__version__`.
+Install from a maintainer-published pinned Git tag (`vX.Y.Z` in README,
+not an existing release claim). No tags or PyPI/npm publication are part
+of this issue. `bin/hookroute` remains usable from an uninstalled checkout.
+Top-level `hookroute --version` prints installed `importlib.metadata`
+version information, or `hookroute.__version__` if metadata is absent, and
+exits 0.
+
+The event schema and caller-agnostic exit codes 0/2/3/4 are a public versioned
+contract: incompatible changes require a major version bump, even in 0.x.
+Required event fields remain `repo`, `workspace`, `workspace_path` (absolute
+POSIX path without `..`), `branch`, `state`, and timezone-aware ISO/RFC3339
+`timestamp`. Optional nullable fields are `head_sha` (40/64 hexadecimal Git
+object ID), `git_remote`, and boolean `pr_open`. Running outside a Git repo
+does not make branch/path optional; generic non-Git events are out of scope.
+
+All state/breaker locks use `LOCK_EX | LOCK_NB` with retries up to a
+monotonic deadline (60 seconds per lock: twice the maximum allowed send timeout
+of 30 seconds, derived from the same validation constant). The equal margin
+allows for state writes and scheduling; a concurrent send can finish and the
+waiting invocation rechecks history and dedupes with exit 0.
+The existing route guard encloses
+the shared history writer lock, recheck, POST, and `record_sent`; the history
+lock is reused during recording, not reacquired. A pre-send timeout is
+fail-closed: no POST, exit 2, empty stdout, and
+`{"error": "hookroute: state locked <path>"}` on stderr, never a false
+corruption error.
+The existing single write retry and exit 4 contract after 2xx remain intact.
+The breaker write lock is acquired before POST as well. A failed breaker
+write after 2xx still attempts history recording and reports incomplete
+state persistence with exit 4, never a safe-to-resend input failure.
+Directory/file creation modes and atomic writes are unchanged.
+
+If state is not writable or its directory cannot be created, stderr warns
+that dedupe, cooldown, and the hourly cap cannot apply across runs without
+persistent state. This does not bypass fail-closed delivery. A missing state
+file in a usable directory is normal empty history, with no warning.
+Read-only modes check writability without creating files. Corrupt/unsafe
+state retains exit 2 and empty stdout. Warnings never include event/state
+contents, destinations, secrets, or headers.
+
 ### Optional PR check (implemented in #10)
 
 `hookroute event --check-pr` injects the CLI resolver into the existing lazy

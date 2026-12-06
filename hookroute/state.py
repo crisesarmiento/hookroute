@@ -7,9 +7,12 @@ import os
 import re
 import stat
 import tempfile
+import time
+from contextlib import contextmanager
 from pathlib import Path
+from threading import get_ident
 
-from .core import Event, InputError, Route, State, _text
+from .core import MAX_SEND_TIMEOUT_SECONDS, Event, InputError, Route, State, _text
 
 
 class StateError(InputError):
@@ -17,6 +20,58 @@ class StateError(InputError):
         message = (f"hookroute: state file {path} is corrupt or unreadable"
                    if path is not None else "could not read or update state")
         super().__init__(message)
+
+
+# Allow the longest configured send plus an equal margin for state writes/scheduling.
+LOCK_TIMEOUT_SECONDS = 2 * MAX_SEND_TIMEOUT_SECONDS
+
+
+class StateLockedError(StateError):
+    def __init__(self, path: Path) -> None:
+        InputError.__init__(self, f"hookroute: state locked {path}")
+
+
+class StatePersistenceError(StateError):
+    """The state directory or lock could not be created/written."""
+
+
+@contextmanager
+def file_lock(path: Path, state_path: Path, *, timeout: float | None = None):
+    """Private advisory lock; the deadline uses monotonic, not event time."""
+    try:
+        missing = []
+        parent = path.parent
+        while not parent.exists():
+            missing.append(parent)
+            parent = parent.parent
+        for directory in reversed(missing):
+            directory.mkdir(mode=0o700, exist_ok=True)
+        if path.parent.stat().st_mode & 0o077:
+            raise StateError(state_path)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError:
+        raise StatePersistenceError(state_path) from None
+    try:
+        with os.fdopen(fd, "r+") as locked:
+            try:
+                _private(locked.fileno())
+            except StateError:
+                raise StateError(state_path) from None
+            deadline = time.monotonic() + (LOCK_TIMEOUT_SECONDS if timeout is None else timeout)
+            while True:
+                try:
+                    fcntl.flock(locked.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise StateLockedError(state_path) from None
+                    time.sleep(min(0.01, remaining))
+            yield
+    except StateError:
+        raise
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError):
+        raise StateError(state_path) from None
 
 
 def default_state_path() -> Path:
@@ -47,10 +102,32 @@ def _private(fd: int) -> None:
 class StateStore:
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path) if path is not None else default_state_path()
+        self._guard_owner = None
         if ".ssh" in self.path.parts or self.path.name.startswith(".env") or self.path.name in {
             "auth.json", "service.json"
         }:
             raise StateError()
+
+    def can_persist(self) -> bool:
+        """Read-only warning check; actual writes still fail closed on errors."""
+        parent = self.path.parent
+        while not parent.exists() and parent != parent.parent:
+            parent = parent.parent
+        return (parent.is_dir() and os.access(parent, os.W_OK | os.X_OK)
+                and (not self.path.exists() or os.access(self.path, os.W_OK)))
+
+    @contextmanager
+    def guard(self):
+        """Hold the writer lock through recheck, POST, and record_sent."""
+        if self._guard_owner == get_ident():
+            yield
+            return
+        with file_lock(self.path.with_name(self.path.name + ".lock"), self.path):
+            self._guard_owner = get_ident()
+            try:
+                yield
+            finally:
+                self._guard_owner = None
 
     def _read(self) -> list[dict]:
         try:
@@ -111,15 +188,7 @@ class StateStore:
             raise StateError()
         temporary = None
         try:
-            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            info = self.path.parent.stat()
-            if info.st_mode & 0o077:
-                raise StateError()
-            lock = self.path.with_name(self.path.name + ".lock")
-            fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-            with os.fdopen(fd, "r+") as locked:
-                _private(locked.fileno())
-                fcntl.flock(locked.fileno(), fcntl.LOCK_EX)
+            with self.guard():
                 records = self.read()
                 records.append({
                     "route": route.name, "repo": event.repo, "branch": event.branch,
@@ -137,6 +206,8 @@ class StateStore:
                     os.fsync(target.fileno())
                 os.replace(temporary, self.path)
                 temporary = None
+        except StateLockedError:
+            raise
         except (OSError, ValueError, TypeError, RecursionError, OverflowError):
             raise StateError() from None
         finally:
