@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hookroute"
+dynamic = ["version"]
+description = "Local webhook routing for coding-agent events"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.scripts]
+hookroute = "hookroute.cli:main"
+
+[tool.setuptools]
+packages = ["hookroute"]
+
+[tool.setuptools.dynamic]
+version = {attr = "hookroute.__version__"}

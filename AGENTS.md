@@ -6,7 +6,9 @@ result.
 
 ## Build and test
 
-- Install: none. The core and CLI use Python 3.11+ and its standard library.
+- Checkout: no install needed. The core and CLI use Python 3.11+ and its
+  standard library. Optional standalone installation is documented in README;
+  setuptools is build-only.
 - Verify from the repository root: `./verify` (core and CLI unit tests).
 - Focused verification: `python3 -m unittest discover -s tests -v`, or the
   narrowest test file the issue names.
