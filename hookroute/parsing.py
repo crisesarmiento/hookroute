@@ -50,7 +50,7 @@ def parse_event(source: str) -> Event:
     except (ValueError, RecursionError):
         raise InputError("invalid JSON event") from None
     required = {"repo", "workspace", "workspace_path", "branch", "state", "timestamp"}
-    optional = {"head_sha", "pr_open", "git_remote"}
+    optional = {"head_sha", "pr_open", "git_remote", "tail"}
     if not isinstance(data, dict) or not required <= data.keys() or data.keys() - required - optional:
         raise InputError("invalid event fields")
     data["state"] = _state(data["state"], "invalid event state")

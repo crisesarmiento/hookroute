@@ -80,8 +80,9 @@ resolve an unknown value once, only after all other selectors match a rule
 requiring PR status. An explicit event boolean wins. A failed lookup leaves
 the value unknown; later routes can still match.
 
-After a complete match, history suppression and the breaker do **not**
-fall through to a later rule. The precedence is `deduped`, `cooldown`,
+After a complete match, start-screen filtering, history suppression, and the breaker
+do **not** fall through to a later rule. The precedence is `start_screen` (only
+for `done` with recognized optional `tail` text), `deduped`, `cooldown`,
 `hourly_cap`, then `circuit_open`. Timers use current wall-clock time, not
 the event timestamp. A cooldown or hourly window excludes a send exactly
 at its age boundary.
@@ -98,6 +99,7 @@ corrupt state fails closed even if no rule matches.
 | `rule_matched` | First complete match is eligible; decision-only and dry-run stop here without sending. |
 | `no_rule_matched` | No complete match and no otherwise matching PR-constrained rule with unknown PR status. Rule is null. |
 | `pr_open_unknown` | No complete match, but at least one rule matched the other selectors and required an unknown PR status. Rule is null. |
+| `start_screen` | A `done` event's optional `tail` is a recognized agent start screen with no reply or question. Retains the first complete matching rule, sets `would_send: false`, and runs before history and the breaker, without fallthrough. Missing/empty/unknown text and other states are not filtered. |
 | `deduped` | Same `(route, repo, branch, head_sha, state)` already sent in retained history. SHA comparison is case-insensitive; missing SHA does not dedupe. History expires at 24 hours and is bounded to the newest 1000 entries on writes. No fallthrough. |
 | `cooldown` | A successful send on this route is still inside its cooldown window. No fallthrough. |
 | `hourly_cap` | The route/repo/branch has reached its successful-send limit in the rolling hour. No fallthrough. |
