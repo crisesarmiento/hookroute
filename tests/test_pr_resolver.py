@@ -153,6 +153,7 @@ class PRResolverTests(unittest.TestCase):
                 )
                 result = (None, "", "")
                 error_text = ""
+                group_pid = None
                 start = time.monotonic()
                 try:
                     with patch("hookroute.cli.resolve_pr_open",
@@ -177,6 +178,7 @@ class PRResolverTests(unittest.TestCase):
                 self.assertTrue(error_text == "", "resolver raised an exception")
                 self.assertTrue(elapsed < 1.5, "grandchild exceeded timeout budget")
                 self.assert_decision(result, False, "pr_open_unknown")
+                self.assertIsNotNone(group_pid, "grandchild did not record its process group")
                 self.assertNotEqual(group_pid, os.getpgrp())
                 kill_group.assert_called_once_with(group_pid, signal.SIGKILL)
 
@@ -187,7 +189,7 @@ class PRResolverTests(unittest.TestCase):
             patch("hookroute.pr_resolver.os.killpg",
                   side_effect=ProcessLookupError(marker)) as kill_group,
         ):
-            process = spawn.return_value.__enter__.return_value
+            process = spawn.return_value
             process.pid = 12345
             process.communicate.side_effect = subprocess.TimeoutExpired(
                 ["gh"], 0.2, output=marker, stderr=marker
@@ -196,6 +198,43 @@ class PRResolverTests(unittest.TestCase):
         self.assert_private(marker, result)
         self.assert_decision(result, False, "pr_open_unknown")
         kill_group.assert_called_once_with(process.pid, signal.SIGKILL)
+
+    def test_group_signal_error_uses_bounded_kill_fallback_without_disclosure(self):
+        marker = uuid.uuid4().hex
+        self.fake(f"print({marker!r}, flush=True)\n"
+                  f"print({marker!r}, file=sys.stderr, flush=True)\ntime.sleep(3)")
+        start = time.monotonic()
+        with (
+            patch("hookroute.cli.resolve_pr_open", partial(resolve_pr_open, timeout=0.2)),
+            patch("hookroute.pr_resolver.os.killpg", side_effect=OSError(marker)),
+        ):
+            result = self.invoke()
+        self.assertTrue(time.monotonic() - start < 1.5, "cleanup exceeded timeout budget")
+        self.assert_private(marker, result)
+        self.assert_decision(result, False, "pr_open_unknown")
+
+    def test_cleanup_waits_remain_bounded_even_after_kill(self):
+        marker = uuid.uuid4().hex
+        with (
+            patch("hookroute.pr_resolver.subprocess.Popen") as spawn,
+            patch("hookroute.pr_resolver.os.killpg", side_effect=OSError(marker)),
+        ):
+            process = spawn.return_value
+            process.communicate.side_effect = subprocess.TimeoutExpired(
+                ["gh"], 0.2, output=marker, stderr=marker
+            )
+            process.wait.side_effect = subprocess.TimeoutExpired(["gh"], 0.2)
+            process.kill.side_effect = OSError(marker)
+            result = self.invoke()
+        self.assert_private(marker, result)
+        self.assert_decision(result, False, "pr_open_unknown")
+        self.assertEqual(process.wait.call_count, 2)
+        for call in process.wait.call_args_list:
+            self.assertEqual(call.args, ())
+            self.assertEqual(call.kwargs, {"timeout": 0.2})
+        process.kill.assert_called_once_with()
+        process.stdout.close.assert_called_once_with()
+        process.__exit__.assert_not_called()
 
     def test_privacy_assertion_messages_do_not_disclose_output(self):
         marker = uuid.uuid4().hex
