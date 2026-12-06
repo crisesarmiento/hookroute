@@ -74,9 +74,11 @@ def main(argv: list[str] | None = None) -> int:
                 reason = "secret_unavailable"
             else:
                 with breaker.guard(route):
-                    # Recheck after waiting for another process's send/probe.
-                    if breaker.reason(route, time.time()):
-                        decision = Decision(route.name, False, "circuit_open")
+                    # A preceding send may have changed history while we waited.
+                    now = time.time()
+                    suppression = store.reason(canonical, route, now) or breaker.reason(route, now)
+                    if suppression is not None:
+                        decision = Decision(route.name, False, suppression)
                         reason = decision.reason
                     else:
                         sent, http_status = post(canonical, route, secret)

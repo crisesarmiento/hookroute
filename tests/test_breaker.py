@@ -224,6 +224,87 @@ with patch("hookroute.cli.time.time", return_value=1800000000):
                              ["circuit_open", "send_failed"])
             self.assertEqual(len(receiver.requests), 1)
 
+    def concurrent_cli_results(self, events):
+        """Hold the guard until both CLIs have completed their initial checks."""
+        script = """
+import sys
+from unittest.mock import patch
+from hookroute.breaker import BreakerStore
+from hookroute.cli import main
+guard = BreakerStore.guard
+def ready(store, route):
+    print("ready", flush=True)
+    return guard(store, route)
+with patch.object(BreakerStore, "guard", ready), patch(
+    "hookroute.cli.time.time", return_value=1800000000
+):
+    sys.exit(main(sys.argv[1:]))
+"""
+        processes = []
+        try:
+            with self.breaker.guard(self.route()):
+                for number, event in enumerate(events):
+                    event_file = self.root / f"concurrent-event-{number}.json"
+                    event_file.write_text(json.dumps(event))
+                    processes.append(subprocess.Popen(
+                        [sys.executable, "-c", script, "event", "--send", "--routes",
+                         str(self.routes), "--state", str(self.state), "--file", str(event_file)],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT,
+                    ))
+                for process in processes:
+                    ready = process.stdout.readline()
+                    self.assert_private(ready)
+                    self.assertEqual(ready, "ready\n")
+            results = []
+            for process in processes:
+                out, err = process.communicate(timeout=10)
+                self.assert_private(out + err)
+                self.assertEqual((process.returncode, err), (0, ""))
+                results.append(json.loads(out))
+            for path in (self.state, self.breaker.path):
+                self.assert_private(path.read_text())
+            return results
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.kill()
+                process.communicate()
+
+    def test_concurrent_cli_same_event_is_deduped_under_guard(self):
+        with Receiver() as receiver:
+            self.configure(receiver.url, limits="cooldown_seconds = 0")
+            results = self.concurrent_cli_results([EVENT, EVENT])
+            self.assertEqual(len(receiver.requests), 1)
+            self.assertEqual(sorted(result["reason"] for result in results), ["deduped", "sent"])
+            suppressed = next(result for result in results if not result["sent"])
+            self.assertEqual(suppressed, {"rule": "test", "would_send": False,
+                                         "reason": "deduped", "sent": False, "http_status": None})
+            self.assertEqual(len(StateStore(self.state).read()), 1)
+
+    def test_concurrent_cli_distinct_events_recheck_cooldown(self):
+        with Receiver() as receiver:
+            self.configure(receiver.url)
+            results = self.concurrent_cli_results([EVENT, EVENT | {"head_sha": "b" * 40}])
+            self.assertEqual(len(receiver.requests), 1)
+            self.assertEqual(sorted(result["reason"] for result in results), ["cooldown", "sent"])
+            self.assertFalse(next(result for result in results if not result["sent"])["would_send"])
+
+    def test_concurrent_cli_distinct_events_recheck_hourly_cap(self):
+        with Receiver() as receiver:
+            self.configure(receiver.url, limits="cooldown_seconds = 0\nmax_per_branch_hour = 1")
+            results = self.concurrent_cli_results([EVENT, EVENT | {"head_sha": "b" * 40}])
+            self.assertEqual(len(receiver.requests), 1)
+            self.assertEqual(sorted(result["reason"] for result in results), ["hourly_cap", "sent"])
+            self.assertFalse(next(result for result in results if not result["sent"])["would_send"])
+
+    def test_concurrent_cli_distinct_branch_remains_eligible(self):
+        with Receiver() as receiver:
+            self.configure(receiver.url, limits="cooldown_seconds = 0\nmax_per_branch_hour = 1")
+            results = self.concurrent_cli_results([EVENT, EVENT | {"branch": "other-branch"}])
+            self.assertEqual(len(receiver.requests), 2)
+            self.assertTrue(all(result["sent"] for result in results))
+            self.assertEqual(len(StateStore(self.state).read()), 2)
+
     def test_transport_failures_count_and_secret_unavailable_does_not(self):
         self.configure("http://127.0.0.1:1/sentinel-url")
         with patch("hookroute.cli.post", return_value=(False, None)):
