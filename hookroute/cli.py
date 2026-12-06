@@ -90,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
             if secret is None and (route.secret_env is not None or route.secret_file is not None):
                 reason = "secret_unavailable"
             else:
-                with breaker.guard(route), store.guard(), breaker._lock(".lock"):
+                with breaker.guard(route), store.guard(), breaker.lock():
                     # A preceding send may have changed history while we waited.
                     now = time.time()
                     suppression = store.reason(canonical, route, now) or breaker.reason(route, now)

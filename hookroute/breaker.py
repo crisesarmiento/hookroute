@@ -79,6 +79,10 @@ class BreakerStore(StateStore):
         """Held through the HTTP result, not just the eligibility check."""
         return self._lock("." + route.name + ".lock")
 
+    def lock(self):
+        """Hold the breaker write lock, reusing it during record_result."""
+        return self._lock(".lock")
+
     def record_result(self, route: Route, sent: bool, now: float) -> dict | None:
         """Return opening metadata only on a failure that opens/reopens."""
         if not _timestamp(now):
