@@ -74,18 +74,45 @@ Invalid input exits nonzero with a generic error, without echoing input.
 sets `sent: true`, `reason: sent`, and records the send. A non-2xx response,
 timeout, or connection failure sets `sent: false`, `reason: send_failed`,
 exits `3`, and updates only breaker state, not send history.
-Redirects are never followed; there are no retries.
-Successful sends and intentional silence exit `0`; invalid input or unusable
-state exits `2`.
+Redirects are never followed; the HTTP request is never retried by the CLI.
+If recording a 2xx send fails, the CLI retries `record_sent` once without
+another POST. A successful retry keeps the existing success output and exit `0`.
+If both writes fail, it exits `4` with the usual decision JSON plus
+`"sent": true, "state_saved": false`; `reason` remains `"sent"`.
+Stderr contains `{"error": "hookroute: could not write state file <path>"}`,
+never contents, tokens, headers, or underlying exception details.
+
+Delivery is **at-least-once**, not exactly-once: sending and saving history are
+not atomic. A duplicate is still possible if the same event fires again while
+state is broken, or a caller ignores exit `4`. Exit `4` avoids treating a
+confirmed delivery as an input failure that prompts another POST.
+
+### CLI exit codes
+
+This contract applies to any caller, including cron, scripts, and other agents.
+
+| Code | Meaning | Retry the send? |
+| --- | --- | --- |
+| `0` | Success or intentional silence (including `secret_unavailable`) | Not applicable / not needed |
+| `2` | Invalid input or unusable state (including an unusable `secret_file`) | Do not resend blindly; repair the input or state first |
+| `3` | `send_failed`: non-2xx, timeout, or connection failure | Caller decides; the circuit breaker still applies |
+| `4` | POST returned 2xx, but state could not be saved after one write retry | **Do not retry the send** |
+
+### Delivery options
 
 Optional route fields:
 
 - `secret_env`: an environment variable name matching `[A-Z_][A-Z0-9_]*`.
-  Unset, empty, or invalid values produce `secret_unavailable` without sending.
+  Unset, empty, or invalid values fail soft: `reason: secret_unavailable`,
+  `sent: false`, exit `0`, empty stderr, no HTTP, and no state writes.
 - `secret_file`: an absolute path to a regular, non-symlink file owned by
   the current user, with no group/world permission bits (normally `0600`)
   and at most 4096 bytes. One trailing newline is removed.
-  Unusable files exit `2`; stderr names only the file path, not its contents.
+  Unusable files (unsafe permissions, wrong owner, unreadable, non-regular,
+  symlink, invalid content, or too large) fail closed: exit `2`, empty stdout,
+  no HTTP or state writes, and stderr
+  `{"error": "hookroute: secret file <path> is unreadable or has unsafe permissions"}`.
+  Only the path is reported, never contents or underlying exception details.
 - At most one secret source is allowed. Values must be nonempty printable
   ASCII without whitespace or control characters. Without either source,
   delivery has no authentication header.
@@ -204,7 +231,7 @@ On write, records aged 24 hours or more are removed, then only the newest
 Stored fields are only route name, repo, branch, head SHA, state, and send
 timestamp — never destination URLs, workspace paths, or terminal text.
 
-Corrupt, unreadable, or unsafe state fails closed: exit `2`, no decision on
+At startup, corrupt, unreadable, or unsafe state fails closed: exit `2`, no decision on
 stdout, and stderr identifying the failed state file:
 `{"error": "hookroute: state file <path> is corrupt or unreadable"}`.
 Inspect that file privately and repair it before retrying. Only its path is
