@@ -1,0 +1,8 @@
+{
+  "repo": "project-b",
+  "workspace": "project-b-example",
+  "workspace_path": "/work/project-b/example",
+  "branch": "feature/example",
+  "state": "blocked",
+  "timestamp": "2026-07-03T12:00:00Z"
+}

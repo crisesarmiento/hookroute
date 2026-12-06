@@ -44,6 +44,7 @@ class ExampleTests(unittest.TestCase):
             (SAMPLE_ROUTES, "no-match.json", None, "no_rule_matched", False),
             (GENERIC_ROUTES, "event-review-ready.json", "review-ready", "rule_matched", True),
             (GENERIC_ROUTES, "event-needs-attention.json", "needs-attention", "rule_matched", True),
+            (GENERIC_ROUTES, "event-blocked.json", "needs-attention", "rule_matched", True),
             (GENERIC_ROUTES, "event-generic-no-match.json", None, "no_rule_matched", False),
         )
         for routes, filename, rule, reason, would_send in cases:
