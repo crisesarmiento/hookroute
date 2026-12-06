@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -89,12 +90,20 @@ class PRResolverTests(unittest.TestCase):
                     self.routes.write_text(self.route_text.replace(
                         "pr_open = true", f"pr_open = {str(required).lower()}"
                     ))
-                    with patch("hookroute.pr_resolver.subprocess.run", wraps=subprocess.run) as run:
+                    with (
+                        patch.object(subprocess.Popen, "communicate", autospec=True,
+                                     side_effect=subprocess.Popen.communicate) as communicate,
+                        patch("hookroute.pr_resolver.subprocess.Popen",
+                              wraps=subprocess.Popen) as spawn,
+                    ):
                         self.assert_decision(
                             self.invoke(), expected == required,
                             "rule_matched" if expected == required else "no_rule_matched",
                         )
-                    self.assertEqual(run.call_args.kwargs["timeout"], 10)
+                    self.assertEqual(communicate.call_args.kwargs["timeout"], 10)
+                    self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+                    self.assertEqual(spawn.call_args.kwargs["stdin"], subprocess.DEVNULL)
+                    self.assertEqual(spawn.call_args.kwargs["stderr"], subprocess.DEVNULL)
                     self.assertEqual(json.loads(self.calls.read_text()), {
                         "argv": ["pr", "list", "--head", self.event["branch"], "--state",
                                  "open", "--json", "number", "--limit", "1"],
@@ -122,6 +131,116 @@ class PRResolverTests(unittest.TestCase):
         self.assert_private(marker, result)
         self.assert_decision(result, False, "pr_open_unknown")
         self.assertTrue(self.calls.exists())
+
+    def test_hanging_grandchild_times_out_without_disclosure(self):
+        for parent_exits in (False, True):
+            with self.subTest(parent_exits=parent_exits):
+                marker = uuid.uuid4().hex
+                pid_file = self.root / "grandchild.pid"
+                child_code = (
+                    "import os, sys, time\n"
+                    f"print({marker!r}, flush=True)\n"
+                    f"print({marker!r}, file=sys.stderr, flush=True)\n"
+                    f"with open({str(pid_file)!r}, 'w') as file:\n"
+                    "    file.write(str(os.getpid()) + ' ' + str(os.getpgrp()))\n"
+                    "time.sleep(3)\n"
+                )
+                self.fake(
+                    "import subprocess\n"
+                    f"subprocess.Popen([sys.executable, '-c', "
+                    f"{child_code!r}])\n"
+                    + ("sys.exit(0)" if parent_exits else "time.sleep(3)")
+                )
+                result = (None, "", "")
+                error_text = ""
+                group_pid = None
+                start = time.monotonic()
+                try:
+                    with patch("hookroute.cli.resolve_pr_open",
+                               partial(resolve_pr_open, timeout=0.2)), patch(
+                        "hookroute.pr_resolver.os.killpg", wraps=os.killpg
+                    ) as kill_group:
+                        try:
+                            result = self.invoke()
+                        except Exception as error:
+                            error_text = str(error)
+                    elapsed = time.monotonic() - start
+                finally:
+                    # Also clean up when the resolver or an assertion fails.
+                    if pid_file.exists():
+                        try:
+                            child_pid, group_pid = map(int, pid_file.read_text().split())
+                            os.kill(child_pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        pid_file.unlink()
+                self.assert_private(marker, result + (error_text,))
+                self.assertTrue(error_text == "", "resolver raised an exception")
+                self.assertTrue(elapsed < 1.5, "grandchild exceeded timeout budget")
+                self.assert_decision(result, False, "pr_open_unknown")
+                self.assertIsNotNone(group_pid, "grandchild did not record its process group")
+                self.assertNotEqual(group_pid, os.getpgrp())
+                kill_group.assert_called_once_with(group_pid, signal.SIGKILL)
+
+    def test_timeout_group_exit_race_is_unknown_without_disclosure(self):
+        marker = uuid.uuid4().hex
+        with (
+            patch("hookroute.pr_resolver.subprocess.Popen") as spawn,
+            patch("hookroute.pr_resolver.os.killpg",
+                  side_effect=ProcessLookupError(marker)) as kill_group,
+        ):
+            process = spawn.return_value
+            process.pid = 12345
+            process.communicate.side_effect = subprocess.TimeoutExpired(
+                ["gh"], 0.2, output=marker, stderr=marker
+            )
+            result = self.invoke()
+        self.assert_private(marker, result)
+        self.assert_decision(result, False, "pr_open_unknown")
+        kill_group.assert_called_once_with(process.pid, signal.SIGKILL)
+
+    def test_group_signal_error_uses_bounded_kill_fallback_without_disclosure(self):
+        marker = uuid.uuid4().hex
+        self.fake(f"print({marker!r}, flush=True)\n"
+                  f"print({marker!r}, file=sys.stderr, flush=True)\ntime.sleep(3)")
+        start = time.monotonic()
+        with (
+            patch("hookroute.cli.resolve_pr_open", partial(resolve_pr_open, timeout=0.2)),
+            patch("hookroute.pr_resolver.os.killpg", side_effect=OSError(marker)),
+        ):
+            result = self.invoke()
+        self.assertTrue(time.monotonic() - start < 1.5, "cleanup exceeded timeout budget")
+        self.assert_private(marker, result)
+        self.assert_decision(result, False, "pr_open_unknown")
+
+    def test_cleanup_waits_remain_bounded_even_after_kill(self):
+        marker = uuid.uuid4().hex
+        with (
+            patch("hookroute.pr_resolver.subprocess.Popen") as spawn,
+            patch("hookroute.pr_resolver.os.killpg", side_effect=OSError(marker)),
+        ):
+            process = spawn.return_value
+            process.communicate.side_effect = subprocess.TimeoutExpired(
+                ["gh"], 0.2, output=marker, stderr=marker
+            )
+            process.wait.side_effect = subprocess.TimeoutExpired(["gh"], 0.2)
+            process.kill.side_effect = OSError(marker)
+            result = self.invoke()
+        self.assert_private(marker, result)
+        self.assert_decision(result, False, "pr_open_unknown")
+        self.assertEqual(process.wait.call_count, 2)
+        for call in process.wait.call_args_list:
+            self.assertEqual(call.args, ())
+            self.assertEqual(call.kwargs, {"timeout": 0.2})
+        process.kill.assert_called_once_with()
+        process.stdout.close.assert_called_once_with()
+        process.__exit__.assert_not_called()
+
+    def test_privacy_assertion_messages_do_not_disclose_output(self):
+        marker = uuid.uuid4().hex
+        with self.assertRaises(AssertionError) as failure:
+            self.assert_private(marker, (0, marker, ""))
+        self.assertTrue(marker not in str(failure.exception), "assertion disclosure")
 
     def test_invalid_branch_and_missing_workspace_never_spawn(self):
         canonical = parse_event(json.dumps(self.event))
@@ -183,9 +302,9 @@ class PRResolverTests(unittest.TestCase):
         for body, reason in (("print('[]')", "rule_matched"),
                              ("sys.exit(1)", "pr_open_unknown")):
             self.fake(body)
-            with patch("hookroute.pr_resolver.subprocess.run", wraps=subprocess.run) as run:
+            with patch("hookroute.pr_resolver.subprocess.Popen", wraps=subprocess.Popen) as spawn:
                 self.assert_decision(self.invoke(), reason == "rule_matched", reason)
-                self.assertEqual(run.call_count, 1)
+                self.assertEqual(spawn.call_count, 1)
 
     def assert_private(self, marker, result):
         # Boolean assertions deliberately avoid including the marker or captured
@@ -211,7 +330,7 @@ class PRResolverTests(unittest.TestCase):
         for error in (OSError(marker), subprocess.TimeoutExpired(
             ["gh"], 10, output=marker, stderr=marker
         )):
-            with patch("hookroute.pr_resolver.subprocess.run", side_effect=error):
+            with patch("hookroute.pr_resolver.subprocess.Popen", side_effect=error):
                 result = self.invoke()
             self.assert_private(marker, result)
             self.assert_decision(result, False, "pr_open_unknown")
