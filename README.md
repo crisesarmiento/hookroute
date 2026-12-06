@@ -9,6 +9,8 @@ and a per-route circuit breaker are implemented.
 
 hookroute is a starting point for this project, not an official product of
 Orca, OpenCode, or any other organization.
+The CLI works on its own for agent hooks, cron, and scripts; Orca and
+OpenCode integrations are future adapters of this same CLI, not prerequisites.
 
 ## Why
 
@@ -68,6 +70,63 @@ never sends, resolves secrets, or writes history. `--send` and `--dry-run`
 are mutually exclusive.
 Invalid input exits nonzero with a generic error, without echoing input.
 
+## Install
+
+Python 3.11+ is required. Install from a pinned Git tag with either tool:
+
+```sh
+uv tool install git+https://github.com/crisesarmiento/hookroute.git@vX.Y.Z
+pipx install git+https://github.com/crisesarmiento/hookroute.git@vX.Y.Z
+hookroute --version
+```
+
+`vX.Y.Z` is a placeholder: replace it with a tag published by the maintainer,
+not an assertion that a release already exists. No Orca or cstack install is
+required. There are no runtime dependencies beyond Python's standard library;
+setuptools is used only by the build system. No PyPI/npm publishing is planned
+until the contract is stable.
+
+`./bin/hookroute` still works from a checkout without installation.
+`--version` reads installed package metadata, falling back to
+`hookroute.__version__` in a checkout. Build metadata derives its version
+from that same attribute.
+
+## Standalone usage
+
+These three runnable examples use only the local fixtures, with `.invalid`
+destinations, from the repository root. Each starts in `--dry-run` mode and
+is exercised by `./verify`. With an installed CLI, replace `./bin/hookroute`
+or `python3 -m hookroute` with `hookroute`, and supply your own event and
+route paths. For scheduled jobs use absolute paths, including a private,
+persistent `--state` path. Enable `--send` only after checking the decision;
+the fixtures are not real receivers.
+
+### Agent hook
+
+Pass the canonical event on stdin (the adapter produces this JSON):
+
+```sh
+cat examples/event.json | ./bin/hookroute event --dry-run --routes routes.toml
+```
+
+### Script / cron
+
+Read one event file explicitly, without depending on stdin:
+
+```sh
+./bin/hookroute event --dry-run --routes routes.toml --file examples/no-match.json
+```
+
+### OpenCode
+
+A script called from OpenCode can invoke the same CLI today; this is not an
+implemented OpenCode hook or plugin. The fixture already supplies `pr_open`,
+so this example does not need `gh`:
+
+```sh
+python3 -m hookroute event --dry-run --check-pr --routes routes.toml --file examples/event.json
+```
+
 ### Explicit delivery
 
 `--send` delivers once only after routing and history approve. A 2xx response
@@ -90,6 +149,9 @@ confirmed delivery as an input failure that prompts another POST.
 ### CLI exit codes
 
 This contract applies to any caller, including cron, scripts, and other agents.
+The event schema below and these exit codes are a **public, versioned
+contract**: an incompatible schema or exit-code change requires a major
+version bump, including during `0.x` development.
 
 | Code | Meaning | Retry the send? |
 | --- | --- | --- |
@@ -156,11 +218,14 @@ are rejected.
   over a rolling 3600 seconds per `(route, repo, branch)`.
 
 Events require `repo`, `workspace` (name), `workspace_path` (absolute POSIX
-path), `branch`, `state`, and a timezone-aware ISO/RFC3339 `timestamp`.
+path without `..`), `branch`, `state`, and a timezone-aware ISO/RFC3339 `timestamp`.
 `head_sha`, `git_remote`, and boolean `pr_open` are optional.
 Optional fields may also be `null`; `head_sha`, when provided, must be a
 full 40- or 64-character hexadecimal Git object ID. The router does not
 discover missing metadata itself.
+`branch` and `workspace_path` remain required even when the caller runs
+outside a Git repository. The scope is coding agents and Git workspaces,
+not a generic non-Git event bus.
 
 Keep destination URLs secret-free: no credentials, query strings, fragments,
 or secret-bearing paths. The parser rejects credentials, query strings, and
@@ -206,6 +271,14 @@ Decision-only and `--dry-run` modes are read-only: neither creates a directory, 
 or a state file, and leaves existing state byte-identical. A missing file
 means empty history. Only successful `--send` delivery calls
 `StateStore.record_sent(event, route, now)`.
+If the path cannot be written or its directory cannot be created, stderr
+warns that dedupe, cooldown, and the hourly cap will not apply across runs
+without persistent state. This warning does not enable stateless delivery:
+an attempted send still fails closed when the state cannot be persisted.
+A missing file under a writable directory is normal first use, with no warning.
+Read-only modes check writability without creating files; actual creation
+failures during `--send` also warn. Corrupt or unsafe state still exits `2`,
+with no decision on stdout.
 
 For the first matching route, suppression reasons take precedence in this order:
 
@@ -222,6 +295,18 @@ A suppressed first match does not fall through to another route.
 Time uses injected wall-clock seconds, not the event's timestamp.
 
 Writes use a sidecar advisory lock and an atomic same-directory replacement.
+All locks use nonblocking `fcntl.flock` attempts with a **3-second maximum
+wait per lock**, measured by a monotonic clock. The CLI holds the send-history
+writer lock before the eligibility recheck and POST through history recording,
+inside the existing route guard. If a lock wait expires before sending, no
+POST occurs: exit `2`, empty stdout, and a stderr error identifying only the
+state path, never event contents or lock/transport exception details.
+Repair the state/lock contention rather than blindly retrying a send.
+After a confirmed 2xx, a failed history lock/write still gets one write retry,
+then exit `4` with no second POST.
+The breaker write lock is also acquired before POST; if its write fails after
+a 2xx, history recording is still attempted and exit `4` reports incomplete
+state persistence, never a safe-to-resend input failure.
 The store creates its directory as `0700`, and state, lock, and temporary
 files as `0600`, never by a later chmod. Existing group/world-accessible
 state files are refused. Writes also refuse an accessible containing

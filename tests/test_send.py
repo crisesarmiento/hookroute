@@ -1,7 +1,9 @@
 """Delivery tests use disposable loopback receivers and synthetic markers only."""
 
 import contextlib
+import fcntl
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -139,6 +141,108 @@ class SendTests(unittest.TestCase):
             })
             self.assertEqual(len(StateStore(self.state).read()), 1)
 
+    def test_output_never_contains_event_or_destination_content(self):
+        event = EVENT | {
+            "repo": "private-repo-sentinel-7c2d",
+            "workspace": "private-workspace-sentinel-6a1e",
+            "workspace_path": "/private/path-sentinel-4f8b",
+            "branch": "private-branch-sentinel-3d9a",
+            "head_sha": "b37c" * 10,
+            "git_remote": "https://remote-sentinel.invalid/private",
+        }
+
+        def assert_private(text):
+            self.assert_private(text)
+            for marker in (event[key] for key in (
+                "repo", "workspace", "workspace_path", "branch", "head_sha", "git_remote"
+            )):
+                self.assertFalse(marker in text, "event marker disclosed")
+
+        with Receiver(response_body=b"private-event-text-sentinel-2b4c") as receiver:
+            self.configure(receiver.url)
+            self.routes.write_text(self.routes.read_text().replace(EVENT["repo"], event["repo"]))
+            for flags in (("--dry-run",), ("--send",), ("--send",)):
+                code, result, err = self.invoke(flags, event)
+                self.assertEqual(code, 0)
+                text = json.dumps(result) + err
+                assert_private(text)
+                self.assertFalse("private-event-text-sentinel-2b4c" in text, "body marker disclosed")
+            self.assertEqual(len(receiver.requests), 1)
+            code, result, err = self.invoke(("--dry-run",), event | {
+                "text": "private-event-text-sentinel-2b4c"
+            })
+            self.assertEqual((code, result), (2, None))
+            assert_private(err)
+            self.assertFalse("private-event-text-sentinel-2b4c" in err, "event text disclosed")
+
+    def test_held_locks_timeout_before_post_with_path_only_error(self):
+        with Receiver() as receiver:
+            self.configure(receiver.url)
+            for suffix, error_path in (
+                (".lock", self.state),
+                (".breaker.test.lock", self.state.with_name("state.json.breaker")),
+                (".breaker.lock", self.state.with_name("state.json.breaker")),
+            ):
+                with self.subTest(suffix=suffix):
+                    lock = self.state.with_name(self.state.name + suffix)
+                    fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        ticks = itertools.count(0, 0.01)
+                        with (
+                            patch("hookroute.state.LOCK_TIMEOUT_SECONDS", 0.02),
+                            patch("hookroute.state.time.monotonic", side_effect=lambda: next(ticks)),
+                            patch("hookroute.state.time.sleep") as sleep,
+                        ):
+                            code, result, err = self.invoke()
+                        self.assertEqual((code, result), (2, None))
+                        self.assertEqual(json.loads(err), {"error":
+                            f"hookroute: state file {error_path} is corrupt or unreadable"})
+                        self.assertTrue(sleep.called)
+                        self.assertEqual(len(receiver.requests), 0)
+                        self.assertFalse(self.state.exists())
+                    finally:
+                        os.close(fd)
+
+    def test_unpersistable_state_warns_without_enabling_send(self):
+        self.configure("https://receiver.invalid/synthetic-url-marker")
+        # Deterministic permission failure, including when tests run as root.
+        with patch("hookroute.state.os.access", return_value=False):
+            code, result, err = self.invoke(("--dry-run",))
+        self.assertEqual((code, result["reason"]), (0, "rule_matched"))
+        warning = json.loads(err)["warning"]
+        for word in ("dedupe", "cooldown", "hourly cap", "across runs"):
+            self.assertIn(word, warning)
+        self.assertFalse(self.state.exists())
+        original_open = os.open
+
+        def deny_lock(path, *args, **kwargs):
+            if str(path).endswith(".lock"):
+                raise PermissionError(self.secret)
+            return original_open(path, *args, **kwargs)
+
+        with (patch("hookroute.state.os.open", side_effect=deny_lock),
+              patch("hookroute.cli.post", side_effect=AssertionError("POST attempted"))):
+            code, result, err = self.invoke()
+        self.assertEqual((code, result), (2, None))
+        lines = [json.loads(line) for line in err.splitlines()]
+        self.assertEqual(lines[0], {"warning": warning})
+        self.assertIn("error", lines[1])
+        self.state = self.root / "cannot-create/state.json"
+        with (patch("pathlib.Path.mkdir", side_effect=PermissionError(self.secret)),
+              patch("hookroute.cli.post", side_effect=AssertionError("POST attempted"))):
+            code, result, err = self.invoke()
+        self.assertEqual((code, result), (2, None))
+        self.assertEqual(json.loads(err.splitlines()[0]), {"warning": warning})
+        self.assertFalse(self.state.parent.exists())
+
+    def test_missing_state_in_writable_directory_does_not_warn(self):
+        self.configure("https://receiver.invalid/synthetic-url-marker")
+        self.state = self.root / "new/private/state.json"
+        code, result, err = self.invoke(("--dry-run",))
+        self.assertEqual((code, result["reason"], err), (0, "rule_matched", ""))
+        self.assertFalse(self.state.parent.exists())
+
     def test_sent_but_state_write_fails_twice(self):
         with Receiver() as receiver:
             self.configure(receiver.url)
@@ -188,6 +292,27 @@ class SendTests(unittest.TestCase):
             code, result, err = self.invoke()
             self.assertEqual((code, result["reason"], result["sent"], err),
                              (0, "deduped", False, ""))
+
+    def test_sent_but_breaker_write_fails_never_reports_safe_to_resend(self):
+        with Receiver() as receiver:
+            self.configure(receiver.url)
+            replace = os.replace
+
+            def fail_breaker(source, destination):
+                if str(destination).endswith(".breaker"):
+                    raise OSError(self.secret)
+                return replace(source, destination)
+
+            with patch("hookroute.breaker.os.replace", side_effect=fail_breaker):
+                code, result, err = self.invoke()
+            self.assertEqual(code, 4)
+            self.assertEqual((result["sent"], result["reason"], result["state_saved"]),
+                             (True, "sent", False))
+            self.assertEqual(json.loads(err), {
+                "error": f"hookroute: could not write state file {self.state}",
+            })
+            self.assertEqual(len(receiver.requests), 1)
+            self.assertEqual(len(StateStore(self.state).read()), 1)
             self.assertEqual(len(receiver.requests), 1)
 
     def test_file_secret_and_custom_header(self):

@@ -1,6 +1,5 @@
 """Private per-route breaker snapshots; send guards serialize each route's probes."""
 
-import fcntl
 import json
 import os
 import re
@@ -8,9 +7,10 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from threading import get_ident
 
 from .core import Route
-from .state import StateError, StateStore, _private, _timestamp, _unique
+from .state import StateError, StateStore, _private, _timestamp, _unique, file_lock
 
 
 def _empty() -> dict:
@@ -23,6 +23,7 @@ class BreakerStore(StateStore):
         # Check the original path too, before deriving a sibling.
         super().__init__(path)
         self.path = self.path.with_name(self.path.name + ".breaker")
+        self._held_locks = set()
 
     def _read(self) -> dict:
         try:
@@ -63,25 +64,16 @@ class BreakerStore(StateStore):
 
     @contextmanager
     def _lock(self, suffix: str) -> Iterator[None]:
-        try:
-            # mkdir(parents=True) would give intermediate directories default modes.
-            missing = []
-            parent = self.path.parent
-            while not parent.exists():
-                missing.append(parent)
-                parent = parent.parent
-            for directory in reversed(missing):
-                directory.mkdir(mode=0o700, exist_ok=True)
-            if self.path.parent.stat().st_mode & 0o077:
-                raise StateError()
-            fd = os.open(self.path.with_name(self.path.name + suffix),
-                         os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-            with os.fdopen(fd, "r+") as locked:
-                _private(locked.fileno())
-                fcntl.flock(locked.fileno(), fcntl.LOCK_EX)
+        key = (suffix, get_ident())
+        if key in self._held_locks:
+            yield
+            return
+        with file_lock(self.path.with_name(self.path.name + suffix), self.path):
+            self._held_locks.add(key)
+            try:
                 yield
-        except (OSError, ValueError, TypeError, RecursionError, OverflowError):
-            raise StateError(self.path) from None
+            finally:
+                self._held_locks.remove(key)
 
     def guard(self, route: Route):
         """Held through the HTTP result, not just the eligibility check."""
