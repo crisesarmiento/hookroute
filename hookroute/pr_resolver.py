@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import signal
 import subprocess
 from pathlib import Path
 
@@ -20,16 +21,24 @@ def resolve_pr_open(event: Event, *, timeout: float = 10) -> bool | None:
             return None
         environment = os.environ.copy()
         environment["GH_PROMPT_DISABLED"] = "1"
-        result = subprocess.run(
+        with subprocess.Popen(
             ["gh", "pr", "list", "--head", event.branch, "--state", "open",
              "--json", "number", "--limit", "1"],
-            cwd=event.workspace_path, env=environment, timeout=timeout,
+            cwd=event.workspace_path, env=environment, start_new_session=True,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        if result.returncode != 0:
-            return None
-        data = json.loads(result.stdout)
+        ) as process:
+            try:
+                stdout, _ = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # Kill descendants holding stdout open, even if gh already exited.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass  # The group can exit between the timeout and the signal.
+                return None
+            if process.returncode != 0:
+                return None
+        data = json.loads(stdout)
     except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired, RecursionError):
         return None
     return bool(data) if isinstance(data, list) else None
