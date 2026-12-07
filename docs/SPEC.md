@@ -66,7 +66,14 @@ Guarantees from day one:
    the exact timeout is not documented).
 2. **Start-screen filter.** Do not alert a `done` that is only the agent’s
    start screen, with no reply and no question. This is product behavior,
-   not an Orca API. The adapter supplies optional terminal-tail text.
+   not an Orca API. The adapter supplies optional plain-text `tail`; hookroute
+   does not read terminals. After the first complete route match, a recognized
+   start screen suppresses only `done` (`reason: start_screen`), before history
+   and the breaker, without fallthrough. Recognition is strict and based on
+   committed real, redacted Codex 0.172.0 screen fixtures; unknown layouts or
+   additional text do not suppress. Missing/null/empty text, including text
+   empty after stripping ANSI and blank lines, is unknown, not a start screen.
+   Tail text is never printed, logged, persisted, or included in the POST.
 3. **Dedupe** on `(route, repo, branch, head_sha, state)`, until the record
    expires after 24 hours or is pruned by the 1000-entry bound. Terminal and
    session IDs are not part of this key. If `head_sha` is missing, do not
@@ -109,8 +116,12 @@ contract: incompatible changes require a major version bump, even in 0.x.
 Required event fields remain `repo`, `workspace`, `workspace_path` (absolute
 POSIX path without `..`), `branch`, `state`, and timezone-aware ISO/RFC3339
 `timestamp`. Optional nullable fields are `head_sha` (40/64 hexadecimal Git
-object ID), `git_remote`, and boolean `pr_open`. Running outside a Git repo
-does not make branch/path optional; generic non-Git events are out of scope.
+object ID), `git_remote`, boolean `pr_open`, and plain-text `tail`. A non-string,
+non-null `tail` is an input error; longer tails keep the suffix of at most
+8192 UTF-8 bytes, dropping any incomplete leading codepoint. This optional
+field is backward-compatible and does not change the POST body or exit codes.
+Running outside a Git repo does not make branch/path optional; generic non-Git
+events are out of scope.
 
 All state/breaker locks use `LOCK_EX | LOCK_NB` with retries up to a
 monotonic deadline (60 seconds per lock: twice the maximum allowed send timeout
@@ -211,8 +222,8 @@ SHA comparison is case-insensitive. Each write removes records aged
 24 hours or more and retains at most the newest 1000 entries. Reads
 ignore expired records but never prune the file.
 
-After the first full route match, evaluate `deduped`, then `cooldown`,
-then `hourly_cap`; each means `would_send: false`, with no fallthrough
+After the first full route match and the `start_screen` check, evaluate
+`deduped`, then `cooldown`, then `hourly_cap`; each means `would_send: false`, with no fallthrough
 to later routes. Window boundaries are exclusive: a send exactly 300
 seconds old no longer counts for a 300-second cooldown, and one exactly
 3600 seconds old no longer counts toward the hourly cap.

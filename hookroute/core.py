@@ -12,10 +12,66 @@ from urllib.parse import urlsplit
 
 
 MAX_SEND_TIMEOUT_SECONDS = 30
+_MAX_TAIL_BYTES = 8192
+
+# Both fresh captures in tests/fixtures/start_screen/ show this full layout.
+# An unrecognized version, layout or additional content must not suppress a send.
+_CODEX_START_BANNER = ">_ OpenAI Codex (v0.172.0)"
+_CODEX_START_PERMISSIONS = "permissions: YOLO mode"
+_CODEX_START_LOGO_ROWS = 17
+_CODEX_START_LOGO_ROW = re.compile(r"[\u2800-\u28ff ]+")
+_CODEX_START_PROMPT = "› Ask Codex to do anything"
+_CODEX_START_MODEL = "GPT-6.2-Sol default"
+_CODEX_START_SHORTCUTS = "← for agents · ? for shortcuts"
+_CODEX_START_PATH = re.compile(r"(?:~?/)[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*|\[REDACTED_PATH\]")
+
+# Strip complete CSI and OSC sequences, including color and hyperlink escapes.
+# Do not consume across lines or discard incomplete escape sequences.
+_ANSI_ESCAPE = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+    r"|(?:\x1b\]|\x9d)[^\r\n\x1b\x07\x9c]*(?:\x07|\x1b\\|\x9c)"
+)
+
+
+def is_start_screen(tail: str | None) -> bool | None:
+    """Recognize a known untouched screen, or return None when there is no text."""
+    if tail is None:
+        return None
+    lines = [
+        line.strip(" \t") for line in _ANSI_ESCAPE.sub("", tail).replace("\r\n", "\n").split("\n")
+        if line.strip()
+    ]
+    if not lines:
+        return None
+    if len(lines) != 3 + _CODEX_START_LOGO_ROWS + 3:
+        return False
+    banner, path, permissions, *logo, prompt, model, shortcuts = lines
+    return (
+        banner == _CODEX_START_BANNER
+        and _CODEX_START_PATH.fullmatch(path) is not None
+        and permissions == _CODEX_START_PERMISSIONS
+        and all(_CODEX_START_LOGO_ROW.fullmatch(row) for row in logo)
+        and prompt == _CODEX_START_PROMPT
+        and model == f"{_CODEX_START_MODEL} · {path}"
+        and shortcuts == _CODEX_START_SHORTCUTS
+    )
 
 
 class InputError(ValueError):
     """A validation error with a static message safe for CLI output."""
+
+
+def _normalize_tail(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise InputError("event tail must be UTF-8 text")
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise InputError("event tail must be UTF-8 text") from None
+    # The encoded text is valid; only a codepoint split at the suffix boundary can be ignored.
+    return encoded[-_MAX_TAIL_BYTES:].decode("utf-8", errors="ignore")
 
 
 class State(StrEnum):
@@ -71,6 +127,7 @@ class Event:
     head_sha: str | None = None
     pr_open: bool | None = None
     git_remote: str | None = None
+    tail: str | None = None
 
     def __post_init__(self) -> None:
         if not all(_text(value) for value in (self.repo, self.workspace, self.branch)):
@@ -91,6 +148,7 @@ class Event:
             raise InputError("event pr_open must be a boolean")
         if self.git_remote is not None and not _text(self.git_remote):
             raise InputError("event git_remote must be nonempty text")
+        object.__setattr__(self, "tail", _normalize_tail(self.tail))
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -224,6 +282,8 @@ def decide(
                 continue
             if pr_open != route.pr_open:
                 continue
+        if event.state == State.DONE and is_start_screen(event.tail) is True:
+            return Decision(route.name, False, "start_screen")
         if state_store is not None:
             if now is None:
                 raise InputError("state decisions require an injected clock")

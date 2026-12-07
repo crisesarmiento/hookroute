@@ -40,9 +40,15 @@ For example, an input timestamp `2026-01-01T12:00:00Z` becomes
 current wall-clock time instead.
 
 Deliberately absent: `workspace_path`, `git_remote`, the destination URL,
-secret source paths/names, header values, secrets, terminal text, and decision
+secret source paths/names, header values, secrets, `tail` (terminal text), and decision
 metadata such as `would_send`, `reason`, `sent`, or `http_status`. Receivers
 must not expect these fields. CLI decision output is not the POST body.
+
+The optional event `tail` is local decision input only: a string or null.
+It retains at most the last 8192 UTF-8 bytes without splitting a codepoint.
+Missing/null or text empty after ANSI/blank-line cleanup does not suppress.
+Only a recognized start screen on a matched `done` event yields `start_screen`,
+before history and the breaker. The text is never echoed, logged, or persisted.
 
 ## Delivery expectations
 

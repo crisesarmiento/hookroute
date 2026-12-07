@@ -26,8 +26,9 @@ Three layers share one testable core. There is no hookroute daemon.
 1. **Core router and CLI** — versionable `routes.toml` rules, event matching,
    optional `pr_open` checks, and `--dry-run`. Secrets are never in the config
    file. Private send history supports dedupe, cooldown, and an hourly cap.
-    A persistent circuit breaker stops repeated failures. State stability and
-    start-screen filtering are not implemented yet.
+    A persistent circuit breaker stops repeated failures. A strict, fixture-based
+    start-screen filter uses optional event `tail` text for `done` events.
+    State stability is not implemented yet.
 2. **Orca plugin (planned)** — a `trusted-worker` plugin (`orca-plugin.json` manifest
    v2 at the repository root) that listens for `agent.status.changed` and
    invokes the hookroute CLI. Secrets come from a mode-`0600` file named in
@@ -221,13 +222,25 @@ are rejected.
 
 Events require `repo`, `workspace` (name), `workspace_path` (absolute POSIX
 path without `..`), `branch`, `state`, and a timezone-aware ISO/RFC3339 `timestamp`.
-`head_sha`, `git_remote`, and boolean `pr_open` are optional.
+`head_sha`, `git_remote`, boolean `pr_open`, and plain-text `tail` are optional.
 Optional fields may also be `null`; `head_sha`, when provided, must be a
 full 40- or 64-character hexadecimal Git object ID. The router does not
 discover missing metadata itself.
 `branch` and `workspace_path` remain required even when the caller runs
 outside a Git repository. The scope is coding agents and Git workspaces,
 not a generic non-Git event bus.
+
+`tail` is used only by the start-screen filter, never printed, logged, saved in
+state, or included in the POST body. Missing/null or empty text (including text
+empty after ANSI/blank-line cleanup) means unknown and does not suppress a send.
+Non-string, non-null values are input errors. Longer text keeps only the last
+8192 UTF-8 bytes, discarding any incomplete leading codepoint.
+After the first complete route match, a recognized start screen suppresses only
+`done`, with `reason: start_screen`, before history or the breaker, without
+fallthrough. Other states are unaffected. Recognition is deliberately limited
+to the captured Codex 0.172.0 initial layout; extra text or unrecognized layouts
+do not suppress. This does not read terminals or implement an adapter.
+Try `./bin/hookroute event --dry-run --file examples/event-start-screen.json`.
 
 Keep destination URLs secret-free: no credentials, query strings, fragments,
 or secret-bearing paths. The parser rejects credentials, query strings, and
@@ -282,7 +295,8 @@ Read-only modes check writability without creating files; actual creation
 failures during `--send` also warn. Corrupt or unsafe state still exits `2`,
 with no decision on stdout.
 
-For the first matching route, suppression reasons take precedence in this order:
+After the `start_screen` check on the first matching route, history suppression
+reasons take precedence in this order:
 
 1. `deduped`: `(route, repo, branch, head_sha, state)` was already sent within
    the retained 24-hour history. A later repeat on the same commit is
