@@ -1,0 +1,31 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "hookroute",
+  "name": "hookroute",
+  "version": "0.1.0",
+  "description": "Route agent status events through the local hookroute CLI. Dry-run by default.",
+  "license": "MIT",
+  "repository": "https://github.com/crisesarmiento/hookroute",
+  "engines": { "orca": ">=1.4.260" },
+  "pluginApi": 1,
+  "main": "main.mjs",
+  "capabilities": [
+    { "kind": "agent:read" },
+    { "kind": "workspace:read" },
+    { "kind": "terminal:read" },
+    { "kind": "settings:own" }
+  ],
+  "contributes": {
+    "events": [{ "on": "agent.status.changed" }],
+    "skills": [],
+    "settings": [
+      { "key": "routes_path", "title": "Routes file", "type": "string", "default": "~/.config/hookroute/routes.toml" },
+      { "key": "hookroute_bin", "title": "hookroute executable", "type": "string", "default": "hookroute" },
+      { "key": "state_path", "title": "Shared CLI state file (empty for CLI default)", "type": "string", "default": "" },
+      { "key": "dry_run", "title": "Dry-run (no delivery)", "type": "boolean", "default": true },
+      { "key": "settle_ms", "title": "Settle delay (milliseconds)", "type": "integer", "default": 3000, "minimum": 0 }
+    ]
+  }
+}

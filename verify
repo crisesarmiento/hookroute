@@ -1,4 +1,16 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-exec python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -v
+if command -v node >/dev/null 2>&1; then
+    node --test 'adapters/orca/*.test.mjs'
+else
+    echo "NOT RUN: node not found"
+fi
+if command -v orca-ide >/dev/null 2>&1; then
+    orca-ide plugin validate adapters/orca
+elif command -v orca >/dev/null 2>&1; then
+    orca plugin validate adapters/orca
+else
+    echo "NOT RUN: orca CLI not found"
+fi

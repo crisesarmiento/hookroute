@@ -9,12 +9,20 @@ result.
 - Checkout: no install needed. The core and CLI use Python 3.11+ and its
   standard library. Optional standalone installation is documented in README;
   setuptools is build-only.
-- Verify from the repository root: `./verify` (core and CLI unit tests).
+- Verify from the repository root: `./verify` (Python core, CLI and manifest
+  tests; Node adapter tests; offline Orca manifest validation).
 - Focused verification: `python3 -m unittest discover -s tests -v`, or the
   narrowest test file the issue names.
-- No typechecker or plugin validation is configured yet. Add
-  `orca plugin validate .` when `orca-plugin.json` exists.
+- Focused adapter tests: `node --test 'adapters/orca/*.test.mjs'` or
+  `orca-ide plugin test adapters/orca` (the same tests, without loading the plugin).
+- `verify` skips Node tests with `NOT RUN: node not found` if Node is absent.
+  It runs `orca-ide plugin validate adapters/orca` (fallback: `orca plugin validate adapters/orca`);
+  if neither exists, it prints `NOT RUN: orca CLI not found`. A validator
+  failure fails `verify`. No typechecker or build step is configured.
 - Architecture and domain vocabulary: [docs/SPEC.md](docs/SPEC.md).
+- Plugin root: `adapters/orca/`, manifest `adapters/orca/orca-plugin.json`,
+  entry `main.mjs`. Orca rejects plugin symlinks; keep repository guidance links
+  outside that root. Inspect with `orca-ide plugin inspect adapters/orca`.
 
 ## Review
 
