@@ -6,6 +6,26 @@ PR, and `needs-attention` for a waiting or blocked branch in a different repo.
 All destinations are placeholders. Secret file paths are placeholders too:
 dry-run never reads them. Do not enable `--send` against these fixtures.
 
+## Orca adapter selectors
+
+The plugin root is `adapters/orca/`, with manifest
+`adapters/orca/orca-plugin.json` and relative entry `main.mjs`; this excludes
+the repository guidance symlinks, which Orca rejects in plugin content.
+
+The implemented Orca worker sends `repo` as **`owner/name`**: the last two path
+segments of origin (HTTPS, scp-like SSH or `ssh://`), without `.git`, falling back
+to the workspace `project` only if that already has exactly two nonempty segments.
+An invalid final repo is skipped, never given an invented owner. Use that format
+in Orca `repo = "..."` rules, or select by `git_remote` / `folder`.
+Standalone fixtures retain their explicit `project-a` / `project-b` values and
+are not ready-to-match Orca selectors.
+
+For attention-only Orca routing, use `states = ["waiting", "blocked"]`.
+The worker forwards all four states; only routes filter them. The existing
+generic example also demonstrates `done` for completed reviews, not the
+attention-only default. No example distinguishes success from failed `done`.
+The worker does not inspect `mainAgent.outcome`.
+
 ## Route fields
 
 Use a TOML `[[routes]]` array, with no other top-level fields. The table

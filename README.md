@@ -9,8 +9,8 @@ and a per-route circuit breaker are implemented.
 
 hookroute is a starting point for this project, not an official product of
 Orca, OpenCode, or any other organization.
-The CLI works on its own for agent hooks, cron, and scripts; Orca and
-OpenCode integrations are future adapters of this same CLI, not prerequisites.
+The CLI works on its own for agent hooks, cron, and scripts. The Orca plugin
+is implemented; the OpenCode adapter remains planned. Neither is a CLI prerequisite.
 
 ## Why
 
@@ -28,11 +28,11 @@ Three layers share one testable core. There is no hookroute daemon.
    file. Private send history supports dedupe, cooldown, and an hourly cap.
     A persistent circuit breaker stops repeated failures. A strict, fixture-based
     start-screen filter uses optional event `tail` text for `done` events.
-    State stability is not implemented yet.
-2. **Orca plugin (planned)** — a `trusted-worker` plugin (`orca-plugin.json` manifest
-   v2 at the repository root) that listens for `agent.status.changed` and
+2. **Orca plugin (implemented)** — a `trusted-worker` plugin (manifest
+   v2 at `adapters/orca/orca-plugin.json`) that listens for `agent.status.changed` and
    invokes the hookroute CLI. Secrets come from a mode-`0600` file named in
-   `routes.toml`; dedupe state lives in the CLI's state file.
+   `routes.toml`; dedupe state lives in the CLI's state file. A best-effort
+   settle guard drops flaps; dry-run is enabled by default.
 3. **OpenCode adapter (planned)** — a thin OpenCode plugin that invokes the
    same CLI. During the MVP the OpenCode plugin will load from a local
    path, not from npm.
@@ -43,13 +43,15 @@ requirements, and the planned publishing steps.
 ## Status
 
 The core router, CLI with opt-in `--send`, and file-backed send history are
-implemented, including circuit breaking and read-only `status`. Adapters are not. Implementation is split into
+implemented, including circuit breaking and read-only `status`. The Orca adapter
+is implemented; real-host development approval and smoke evidence are separate gates.
+Implementation is split into
 small issues, one branch and one pull request each, in this order:
 
 1. Core router, `routes.toml`, and CLI `--dry-run`, with unit tests.
 2. Dedupe, cooldown, hourly cap, and persistence across restarts (implemented).
    Opt-in delivery, circuit breaking, and `status` are implemented.
-3. Orca plugin layer, validated with `orca plugin validate`.
+3. Orca plugin layer (implemented), validated with `orca-ide plugin validate adapters/orca`.
 4. OpenCode adapter, start-screen filter, and local usage docs.
 
 ## Try the CLI
@@ -160,6 +162,13 @@ version bump, including during `0.x` development.
 | `2` | Invalid input or unusable state (including an unusable `secret_file`) | Do not resend blindly; repair the input or state first |
 | `3` | `send_failed`: non-2xx, timeout, or connection failure | Caller decides; the circuit breaker still applies |
 | `4` | POST returned 2xx, but state could not be saved after one write retry | **Do not retry the send** |
+
+The Orca plugin never retries any invocation. Exit `0` logs the sanitized
+decision; `2` logs input/state invalid; `3` logs `send_failed, no retry`;
+`4` logs **WARNING: sent but state not saved: DO NOT retry**. Other codes log
+`unexpected exit N`. ENOENT/EACCES log the executable setup message once per
+activation. A subprocess timeout kills the child and its POSIX process group,
+logs `timeout`, and does not retry: the POST may already have occurred.
 
 ### Delivery options
 
@@ -397,15 +406,145 @@ Run the single verification command from the repository root:
 ./verify
 ```
 
-This runs the core, CLI, state, and local delivery unit tests. For focused delivery
+This runs the Python core, CLI, state, manifest and local delivery tests, then
+`node --test adapters/orca/` and offline `orca-ide plugin validate adapters/orca`
+(fallback: `orca plugin validate adapters/orca`). Missing tools print `NOT RUN: node not found`
+or `NOT RUN: orca CLI not found`; an available validator's nonzero exit fails
+verification. For focused delivery
 verification, run `python3 -m unittest tests.test_send -v`.
-There is no separate build or
-typecheck step, and no plugin manifest to validate yet.
+There is no separate build or typecheck step, no npm dependencies and no install
+needed for development. `orca-ide plugin test adapters/orca` runs the same `.test.mjs`
+adapter tests without loading the plugin into Orca.
 
 Agent and review rules: [AGENTS.md](AGENTS.md). Implementation checklist:
 [docs/PRINCIPLES.md](docs/PRINCIPLES.md). Shared skills are pinned with
 [cstack](https://github.com/crisesarmiento/cstack) v0.1.1
 (`.opencode/cstack.lock.json`).
+
+## Orca plugin
+
+The plugin root is `adapters/orca/`; its `orca-plugin.json` is manifest v2,
+versioned with `hookroute.__version__`, with `main: "main.mjs"` relative to that root.
+Orca rejects symlinks in plugin content, so this root excludes the repository's
+guidance symlinks without changing them. There is no manifest at the repository root.
+The runtime is self-contained in that folder; Python's CLI is an external process,
+resolved via the worker's `PATH` or the configured absolute executable path.
+Its worker is plain JavaScript ESM with default `activate(orca)` and `deactivate()`.
+It requests exactly `agent:read`, `workspace:read`, `terminal:read`, and
+`settings:own`; there are no hooks, panels, commands or secret settings.
+Orca **>=1.4.260** is required: host API 1.10 adds `agents.list({ workspaceId })`;
+host API 1.7 supplies `workspaceListId`, and 1.3 supplies `workspace.list` and
+`terminal.read`. Manifest v2 and omission of `publisher` require 1.4.245/1.4.246,
+both covered by that minimum.
+
+### Settings and runtime
+
+| Setting | Type | Default |
+| --- | --- | --- |
+| `routes_path` | string | `~/.config/hookroute/routes.toml` |
+| `hookroute_bin` | string | `hookroute` |
+| `state_path` | string | empty (CLI default) |
+| `dry_run` | boolean | `true` |
+| `settle_ms` | integer, ≥0 | `3000` |
+
+Settings are read on every event. Invalid types/paths fall back to defaults with
+a log naming the setting, never its value. `~/` expands to the worker's home;
+routes and explicit state paths must be absolute POSIX paths without `..`.
+The executable is found only through the worker's `PATH`, an absolute path, or
+`~/`; no other locations are searched. Python 3.11+ and `hookroute` must be
+available on that worker's `PATH` unless `hookroute_bin` names the executable.
+Activation runs `<bin> --version` once and logs the version or setup failure.
+The missing-binary message appears at most once per activation.
+
+The worker inherits a filtered environment, **not** shell-rc variables, tokens
+or `XDG_STATE_HOME`. Use route `secret_file` (mode `0600`), not `secret_env`;
+the worker never opens the secret file or reads the token. With empty `state_path`,
+the CLI uses `$HOME/.local/state/hookroute/state.json`; an explicit expanded
+path is passed as `--state`. Activation logs the resolved state path.
+**If the worker and a terminal CLI use different state files, dedupe does not
+cross between them**: each deduplicates only against its own file.
+
+Every event invokes, without a shell or extra environment:
+`hookroute event --dry-run --check-pr --routes <absolute-path>`,
+optionally `--state <absolute-path>`. With `dry_run=false`, `--send` replaces
+`--dry-run`; they are never combined. Event JSON goes only through stdin.
+While `dry_run=true`, the plugin can coexist with another notification setup
+without duplicate deliveries. Delivery cutover/rollback is outside this change
+and needs the maintainer's approval.
+
+### Event translation and limits
+
+All four states are forwarded unchanged. Routes, not the worker, select states;
+for attention-only notifications use `states = ["waiting", "blocked"]`.
+Only top-level `state` is used; `mainAgent` and its outcome are not inspected.
+
+| Canonical field | Source |
+| --- | --- |
+| `repo` | Last two path segments of origin remote, without `.git`; fallback to workspace `project` |
+| `workspace` | Workspace `name`, never the path |
+| `workspace_path` | Workspace absolute POSIX `path` |
+| `branch` | Non-null workspace `branch` |
+| `state` | Native top-level `state` |
+| `timestamp` | `receivedAt` epoch milliseconds converted with `toISOString()` |
+| `head_sha` (optional) | `git rev-parse HEAD`, only 40/64 hex characters |
+| `git_remote` (optional) | `git remote get-url origin`, omitted on failure |
+| `tail` (optional) | `terminal.read({ terminalId, maxLines: 200 })`, joined with newlines; only for `done` |
+
+`pr_open` is never supplied: `--check-pr` leaves resolution to the CLI.
+Git uses argument arrays, workspace `cwd`, and a 5-second timeout.
+HTTPS, scp-like SSH and `ssh://` origin forms are supported. The final `repo`
+must be exactly `owner/name`; otherwise the event is skipped with
+`repo is not owner/name; skipped`. Orca routes using `repo = "..."` must use
+that format (or select by `git_remote` / `folder`). Existing standalone
+fixtures use their own explicit repo values; do not assume those match Orca.
+
+Workspace lookup tries `workspaceListId`, then `workspaceId`. Missing
+workspaces, non-local `hostId` (anything except `local`/null), relative paths
+and null branches are skipped. After `settle_ms`, `agents.list` checks the
+event's `terminalId`: changed state logs `flap` and drops the event; missing
+agent logs `flap_check_unknown` and continues. It tries
+`workspaceListId ?? workspaceId`; on failure, the other ID is tried once.
+If both fail, processing continues without the guard and logs that limit.
+A missing `terminalId` skips both guard and tail, with a log; **`paneKey` is
+never used as a terminal ID**.
+
+The guard is best-effort: a worker can stop at any time and lose pending
+events/timers. Only the CLI's persistent state protects against repeated sends
+across worker restarts. A FIFO holds at most 20 pending events plus one active
+event; overflow drops the oldest pending event and logs `queue_full`.
+Only one CLI runs at a time. Deactivation disposes the listener, cancels settle
+timers, clears the pending queue, aborts host calls, and kills active CLI/git
+children and their POSIX process groups.
+
+The CLI spawn timeout is **225 seconds**, not the default 10-second HTTP timeout:
+three locks × (2 × 30 seconds maximum POST timeout) + 30 seconds POST +
+10.4 seconds PR lookup/cleanup = 220.4 seconds, plus about 5 seconds margin.
+`adapters/orca/cli.mjs` expresses that formula; tests read the Python constants
+and fail if the budget no longer covers them. No adapter retry occurs.
+
+Logs contain exit classification, allowlisted decision keys (`rule`, `would_send`,
+`reason`, `sent`, `http_status`, `state_saved`), and at most one bounded stderr
+JSON diagnostic with a sole `error`/`warning`/`circuit_open` key. Never the
+native/canonical event, terminal tail, raw stdout/stderr, destinations, headers
+or tokens.
+
+### Development load (maintainer approval required)
+
+First run `./verify`, `node --test adapters/orca/`, `orca-ide plugin test adapters/orca`,
+`orca-ide plugin validate adapters/orca`, and `orca-ide plugin inspect adapters/orca`.
+On Linux the executable is normally `orca-ide`; in an Orca-managed terminal,
+use the CLI executable supplied by that session.
+
+`orca-ide plugin dev load adapters/orca` **changes Orca configuration and requires Cristian's
+explicit OK before running it**. It returns approval-required (exit 3) and a
+fingerprint for the trusted worker. Only Cristian approves that access; an
+agent must never pass the approval flag or change Orca settings on his behalf.
+Cristian then keeps `dry_run=true`, chooses an example `.invalid` routes file in
+Settings and provides a real local workspace ID for `plugin dev emit`.
+Inspect only sanitized output with `orca-ide plugin logs local.hookroute`.
+An unknown example ID only exercises the workspace-not-found path.
+Real-host ID acceptance, repo derivation and event-shape evidence remain
+unverified until that approved smoke test; mock-host tests are not a substitute.
 
 ## Publishing (later)
 
