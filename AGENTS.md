@@ -13,7 +13,7 @@ result.
   tests; Node adapter tests; offline Orca manifest validation).
 - Focused verification: `python3 -m unittest discover -s tests -v`, or the
   narrowest test file the issue names.
-- Focused adapter tests: `node --test adapters/orca/` or
+- Focused adapter tests: `node --test 'adapters/orca/*.test.mjs'` or
   `orca-ide plugin test adapters/orca` (the same tests, without loading the plugin).
 - `verify` skips Node tests with `NOT RUN: node not found` if Node is absent.
   It runs `orca-ide plugin validate adapters/orca` (fallback: `orca plugin validate adapters/orca`);

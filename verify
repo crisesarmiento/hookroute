@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 python3 -m unittest discover -s tests -v
 if command -v node >/dev/null 2>&1; then
-    node --test adapters/orca/
+    node --test 'adapters/orca/*.test.mjs'
 else
     echo "NOT RUN: node not found"
 fi

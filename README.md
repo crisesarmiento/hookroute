@@ -407,7 +407,7 @@ Run the single verification command from the repository root:
 ```
 
 This runs the Python core, CLI, state, manifest and local delivery tests, then
-`node --test adapters/orca/` and offline `orca-ide plugin validate adapters/orca`
+`node --test 'adapters/orca/*.test.mjs'` and offline `orca-ide plugin validate adapters/orca`
 (fallback: `orca plugin validate adapters/orca`). Missing tools print `NOT RUN: node not found`
 or `NOT RUN: orca CLI not found`; an available validator's nonzero exit fails
 verification. For focused delivery
@@ -530,7 +530,7 @@ or tokens.
 
 ### Development load (maintainer approval required)
 
-First run `./verify`, `node --test adapters/orca/`, `orca-ide plugin test adapters/orca`,
+First run `./verify`, `node --test 'adapters/orca/*.test.mjs'`, `orca-ide plugin test adapters/orca`,
 `orca-ide plugin validate adapters/orca`, and `orca-ide plugin inspect adapters/orca`.
 On Linux the executable is normally `orca-ide`; in an Orca-managed terminal,
 use the CLI executable supplied by that session.

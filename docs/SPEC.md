@@ -367,7 +367,7 @@ classification and one bounded structured stderr diagnostic (`error`, `warning`
 or `circuit_open` as sole key). No events, raw output, tails, destinations,
 headers or tokens.
 
-`node --test adapters/orca/` and `orca-ide plugin test adapters/orca` run mocked-host and
+`node --test 'adapters/orca/*.test.mjs'` and `orca-ide plugin test adapters/orca` run mocked-host and
 loopback-only real-CLI integration tests; `verify` also validates the manifest
 when the Orca CLI is available. `orca-ide plugin dev load adapters/orca` changes Orca config
 and requires Cristian's explicit approval before it is run. Only he approves
