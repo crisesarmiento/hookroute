@@ -15,7 +15,9 @@ Security vulnerabilities should be reported privately. See
    is the working branch). One issue = one branch = one small pull request.
 3. **Make a small, focused change.** If the work grows, split it into another
    issue and another PR.
-4. **Run lint and tests locally** and fix failures before opening the PR.
+4. **Run lint and tests locally** (`./verify`) and fix failures before opening the PR.
+   CI also runs `./verify` on every pull request and on pushes to `main`
+   (`.github/workflows/verify.yml`).
 5. **Open a pull request** using the PR template. Link the issue with
    `Closes #N`.
 6. **Squash merge** only, once review and CI are green. The branch should be
