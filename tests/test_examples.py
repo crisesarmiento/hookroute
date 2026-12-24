@@ -91,7 +91,7 @@ class ExampleTests(unittest.TestCase):
                             groups["required"] | groups["optional"])
 
     def test_documented_body_fields_match_post(self):
-        event = parse_event((EXAMPLES / "event-review-ready.json").read_text(encoding="utf-8"))
+        event = parse_event((EXAMPLES / "event-needs-attention.json").read_text(encoding="utf-8"))
         route = parse_routes(GENERIC_ROUTES.read_text(encoding="utf-8"))[0]
         with patch("hookroute.send.build_opener") as build_opener:
             transport = build_opener.return_value
