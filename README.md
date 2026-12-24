@@ -416,6 +416,12 @@ There is no separate build or typecheck step, no npm dependencies and no install
 needed for development. `orca-ide plugin test adapters/orca` runs the same `.test.mjs`
 adapter tests without loading the plugin into Orca.
 
+CI runs `./verify` on every pull request and on pushes to `main`
+(`.github/workflows/verify.yml`, Python 3.11 and Node 24). The Orca CLI is not
+installed on the runner, so the manifest validation prints
+`NOT RUN: orca CLI not found` there; run it locally with the Orca CLI available.
+Making this check required is a separate branch-rules change.
+
 Agent and review rules: [AGENTS.md](AGENTS.md). Implementation checklist:
 [docs/PRINCIPLES.md](docs/PRINCIPLES.md). Shared skills are pinned with
 [cstack](https://github.com/crisesarmiento/cstack) v0.1.1
