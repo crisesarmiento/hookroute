@@ -42,7 +42,7 @@ class ExampleTests(unittest.TestCase):
         cases = (
             (SAMPLE_ROUTES, "event.json", "demo-pr", "rule_matched", True),
             (SAMPLE_ROUTES, "no-match.json", None, "no_rule_matched", False),
-            (GENERIC_ROUTES, "event-review-ready.json", "review-ready", "rule_matched", True),
+            (GENERIC_ROUTES, "event-review-ready.json", None, "no_rule_matched", False),
             (GENERIC_ROUTES, "event-needs-attention.json", "needs-attention", "rule_matched", True),
             (GENERIC_ROUTES, "event-blocked.json", "needs-attention", "rule_matched", True),
             (GENERIC_ROUTES, "event-generic-no-match.json", None, "no_rule_matched", False),
@@ -69,6 +69,15 @@ class ExampleTests(unittest.TestCase):
                     "sent": False, "http_status": None,
                 })
                 self.assertEqual(list(root.iterdir()), [])
+
+    def test_generic_example_follows_attention_only_default(self):
+        # Decision D1: the default routes example filters waiting,blocked; done is not in it.
+        routes = parse_routes(GENERIC_ROUTES.read_text(encoding="utf-8"))
+        self.assertTrue(routes)
+        for route in routes:
+            with self.subTest(route=route.name):
+                self.assertNotIn("done", route.states)
+                self.assertLessEqual(set(route.states), {"waiting", "blocked"})
 
     def test_documented_route_fields_match_parser(self):
         function = ast.parse(inspect.getsource(parse_routes)).body[0]

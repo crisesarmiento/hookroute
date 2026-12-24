@@ -1,7 +1,7 @@
 # Webhook payload reference
 
 Only an eligible, explicit `--send` attempts delivery. Routing configuration
-is described in [ROUTES.md](ROUTES.md); the two-flow placeholder example is
+is described in [ROUTES.md](ROUTES.md); the attention-only placeholder example is
 [`examples/routes.generic.toml`](../examples/routes.generic.toml).
 
 ## Method and headers

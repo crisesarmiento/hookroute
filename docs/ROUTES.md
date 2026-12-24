@@ -1,8 +1,8 @@
 # Route reference
 
-[`examples/routes.generic.toml`](../examples/routes.generic.toml) shows two
-independent flows: `review-ready` for a completed review branch with an open
-PR, and `needs-attention` for a waiting or blocked branch in a different repo.
+[`examples/routes.generic.toml`](../examples/routes.generic.toml) shows the
+attention-only default (decision D1): one `needs-attention` route for a
+waiting or blocked branch. It does not route `done`.
 All destinations are placeholders. Secret file paths are placeholders too:
 dry-run never reads them. Do not enable `--send` against these fixtures.
 
@@ -21,9 +21,9 @@ Standalone fixtures retain their explicit `project-a` / `project-b` values and
 are not ready-to-match Orca selectors.
 
 For attention-only Orca routing, use `states = ["waiting", "blocked"]`.
-The worker forwards all four states; only routes filter them. The existing
-generic example also demonstrates `done` for completed reviews, not the
-attention-only default. No example distinguishes success from failed `done`.
+The worker forwards all four states; only routes filter them. The generic
+example follows that attention-only default (decision D1) and does not
+include `done`. No example distinguishes success from failed `done`.
 The worker does not inspect `mainAgent.outcome`.
 
 ## Route fields
@@ -91,8 +91,8 @@ See [the payload reference](PAYLOAD.md) for header formatting.
 At least one of `folder`, `git_remote`, `repo`, or `workspace` is required.
 Selectors within one rule combine with **AND**, along with the state and
 optional PR condition. Routes are evaluated in file order: **first complete
-match wins**. The two generic routes use distinct repositories so they do not
-overlap; order still forms part of the routing contract.
+match wins**. The generic example has a single route; with several routes,
+order still forms part of the routing contract.
 
 An unknown event `pr_open` (missing or null) matches neither `true` nor
 `false`. Without `--check-pr`, no lookup runs. With it, the CLI may lazily
