@@ -109,6 +109,10 @@ export function decisionLog(stdout) {
   } catch { return null; }
 }
 
+// Defense in depth: a diagnostic that carries a URL or a header/credential
+// marker is dropped instead of logged, even if the CLI never emits one.
+const SENSITIVE_DIAGNOSTIC = /[a-z][a-z0-9+.-]*:\/\/|\b(?:authorization|proxy-authorization|bearer|cookie|set-cookie|headers?)\b/i;
+
 export function diagnosticLog(stderr) {
   for (const line of String(stderr ?? '').split('\n')) {
     try {
@@ -116,7 +120,8 @@ export function diagnosticLog(stderr) {
       if (!data || typeof data !== 'object' || Array.isArray(data)) continue;
       const keys = Object.keys(data);
       if (keys.length === 1 && ['error', 'warning', 'circuit_open'].includes(keys[0])) {
-        return JSON.stringify(data).slice(0, 400);
+        const diagnostic = JSON.stringify(data);
+        return SENSITIVE_DIAGNOSTIC.test(diagnostic) ? null : diagnostic.slice(0, 400);
       }
     } catch {}
   }
