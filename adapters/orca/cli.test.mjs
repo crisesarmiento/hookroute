@@ -137,3 +137,32 @@ test('only typed decision allowlist and single structured stderr diagnostic are 
   assert.equal(diagnosticLog('{"warning":"safe"}\n{"error":"other"}'), '{"warning":"safe"}');
   assert.equal(diagnosticLog(JSON.stringify({ error: 'x'.repeat(900) })).length, 400);
 });
+
+test('diagnosticLog never logs a webhook URL or headers, including Authorization', async () => {
+  const url = 'https://example.invalid/webhook/secret-path';
+  const headerName = 'Authorization';
+  const headerValue = 'Bearer fake-token-for-test';
+  const forbidden = [url, 'example.invalid', 'secret-path', headerName.toLowerCase(), 'bearer', 'fake-token-for-test'];
+  const stderrs = [
+    JSON.stringify({ error: `POST ${url} failed` }),
+    JSON.stringify({ error: `${headerName}: ${headerValue}` }),
+    JSON.stringify({ warning: `request headers: {"${headerName}":"${headerValue}"} to ${url}` }),
+    JSON.stringify({ circuit_open: `receiver ${url}` }),
+    JSON.stringify({ error: { url, headers: { [headerName]: headerValue } } }),
+    `raw ${url}\n${headerName}: ${headerValue}`,
+  ];
+  for (const stderr of stderrs) {
+    const diagnostic = diagnosticLog(stderr);
+    const logs = [];
+    const cli = createCli((message) => logs.push(message), {
+      async run() { return { code: 3, stdout: '', stderr }; },
+    });
+    await cli.event({ routes_path: '/routes' }, {});
+    const output = [diagnostic ?? '', ...logs].join('\n').toLowerCase();
+    for (const needle of forbidden) {
+      assert.ok(!output.includes(needle.toLowerCase()), `diagnostic output leaked ${needle}`);
+    }
+  }
+  // Benign CLI diagnostics are still logged.
+  assert.equal(diagnosticLog('{"error":"hookroute: invalid JSON event"}'), '{"error":"hookroute: invalid JSON event"}');
+});

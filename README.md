@@ -524,7 +524,9 @@ and fail if the budget no longer covers them. No adapter retry occurs.
 
 Logs contain exit classification, allowlisted decision keys (`rule`, `would_send`,
 `reason`, `sent`, `http_status`, `state_saved`), and at most one bounded stderr
-JSON diagnostic with a sole `error`/`warning`/`circuit_open` key. Never the
+JSON diagnostic with a sole `error`/`warning`/`circuit_open` key, dropped
+entirely if it contains a URL or a header marker (`Authorization`,
+`Proxy-Authorization`, `Bearer`, `Cookie`, `header`/`headers`). Never the
 native/canonical event, terminal tail, raw stdout/stderr, destinations, headers
 or tokens.
 

@@ -364,7 +364,9 @@ kills active CLI/git children and their groups. Every host/spawn failure is
 contained so later events can run. Logs allow only typed decision fields
 (`rule`, `would_send`, `reason`, `sent`, `http_status`, `state_saved`), exit
 classification and one bounded structured stderr diagnostic (`error`, `warning`
-or `circuit_open` as sole key). No events, raw output, tails, destinations,
+or `circuit_open` as sole key), dropped entirely if it contains a URL or a
+header marker (`Authorization`, `Proxy-Authorization`, `Bearer`, `Cookie`,
+`header`/`headers`). No events, raw output, tails, destinations,
 headers or tokens.
 
 `node --test 'adapters/orca/*.test.mjs'` and `orca-ide plugin test adapters/orca` run mocked-host and
