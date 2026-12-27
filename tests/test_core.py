@@ -79,7 +79,7 @@ class RoutingTests(unittest.TestCase):
                     self.assertEqual(result.would_send, actual is expected)
                     if actual is None:
                         self.assertEqual(result.reason, "pr_open_unknown")
-                    stub.assert_called_once_with(self.event)
+                    stub.assert_called_once_with(self.event, pr_provider=None)
             self.assertEqual(decide(self.event, rules).reason, "pr_open_unknown")
 
     def test_pr_value_precedence_and_lazy_single_lookup(self):
@@ -91,14 +91,43 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(decide(event, routes, pr_open_resolver=stub).rule, "closed-pr")
         stub.assert_not_called()
         self.assertEqual(decide(self.event, routes, pr_open_resolver=stub).rule, "closed-pr")
-        stub.assert_called_once_with(self.event)
+        stub.assert_called_once_with(self.event, pr_provider=None)
         unknown = Mock(return_value=None)
         self.assertEqual(decide(self.event, routes, pr_open_resolver=unknown).reason, "pr_open_unknown")
-        unknown.assert_called_once_with(self.event)
+        unknown.assert_called_once_with(self.event, pr_provider=None)
         stub.reset_mock()
         no_candidate = replace(self.event, repo="not-demo")
         self.assertEqual(decide(no_candidate, routes, pr_open_resolver=stub).reason, "no_rule_matched")
         stub.assert_not_called()
+
+    def test_first_pr_open_route_chooses_the_provider_with_one_lookup(self):
+        github_first = (
+            route("gh-route", 'repo = "demo"\npr_open = true\npr_provider = "github"')
+            + route("bb-route", 'repo = "demo"\npr_open = true\npr_provider = "bitbucket"')
+        )
+        bitbucket_first = (
+            route("bb-route", 'repo = "demo"\npr_open = true\npr_provider = "bitbucket"')
+            + route("gh-route", 'repo = "demo"\npr_open = true\npr_provider = "github"')
+        )
+        stub = Mock(return_value=True)
+        self.assertEqual(decide(self.event, parse_routes(github_first),
+                                pr_open_resolver=stub).rule, "gh-route")
+        stub.assert_called_once_with(self.event, pr_provider="github")
+        stub.reset_mock()
+        self.assertEqual(decide(self.event, parse_routes(bitbucket_first),
+                                pr_open_resolver=stub).rule, "bb-route")
+        stub.assert_called_once_with(self.event, pr_provider="bitbucket")
+        stub.reset_mock()
+        # A later pr_open route reuses the first lookup's result, even when
+        # its own pr_provider differs; no second lookup runs.
+        mixed = (
+            route("bb-true", 'repo = "demo"\npr_open = true\npr_provider = "bitbucket"')
+            + route("gh-false", 'repo = "demo"\npr_open = false\npr_provider = "github"')
+        )
+        stub = Mock(return_value=False)
+        self.assertEqual(decide(self.event, parse_routes(mixed),
+                                pr_open_resolver=stub).rule, "gh-false")
+        stub.assert_called_once_with(self.event, pr_provider="bitbucket")
 
     def test_immutable_validated_event(self):
         with self.assertRaises(FrozenInstanceError):

@@ -224,6 +224,10 @@ are rejected.
   Unknown does not match either value. The core accepts an injected resolver
   for local checks; the CLI uses the event's optional `pr_open` first.
   Opt in to a lookup for missing values with `--check-pr` (see below).
+- Optional `pr_provider` is `"github"` or `"bitbucket"`; any other value is
+  rejected while parsing. It chooses the `--check-pr` lookup provider for
+  the route. Omitted, the provider is detected from the host of the event's
+  `git_remote` (see [Optional open-PR lookup](#optional-open-pr-lookup)).
 - Optional `cooldown_seconds` is an integer ≥ 0 (default `300`); `0` disables
   the cooldown. It applies across all repos and branches of the same route.
 - Optional `max_per_branch_hour` is an integer ≥ 1 (default `6`), counted
@@ -263,12 +267,41 @@ metadata are never included in CLI decisions.
 ./bin/hookroute event --dry-run --check-pr --file /private/event.json
 ```
 
-Off by default. With `--check-pr`, the CLI invokes
+Off by default. With `--check-pr`, the CLI resolves a missing `pr_open` only
+when a route matches every other selector, requires `pr_open`, and the event
+does not already supply it. At most one lookup runs per event; an explicit
+event boolean wins, and `status` never performs a lookup.
+
+The provider comes from the optional route field `pr_provider` (`"github"`
+or `"bitbucket"`; any other value, including a non-string, is rejected while
+parsing `routes.toml`). The first route, in file order, that matched every
+other selector and asks for `pr_open` chooses the provider; later `pr_open`
+routes reuse that single result, even when their own `pr_provider` differs,
+and no second lookup runs.
+
+- Omitted: detect from the host of the event's `git_remote`. A
+  `bitbucket.org` host — HTTPS, `ssh://`, or scp-like SSH, compared
+  case-insensitively, with or without a trailing `.git` or `/` — uses the
+  Bitbucket Cloud API. A missing remote or any other host keeps the `gh`
+  path, so GitHub events and events without `git_remote` are unchanged.
+  `git_remote` as a route selector stays an exact, case-sensitive match.
+- `pr_provider = "bitbucket"`: query Bitbucket Cloud even when the remote
+  host is a custom SSH alias. `workspace/repo_slug` is extracted from
+  scp-like (`user@alias:workspace/repo`), SSH URL
+  (`ssh://[user@]alias[:port]/workspace/repo`), and HTTPS
+  (`https://[user[:secret]@]host/workspace/repo`) forms, ignoring embedded
+  credentials. Exactly two valid segments are required; otherwise the result
+  is unknown and no request is made. `pr_provider = "bitbucket"` always
+  means Bitbucket Cloud (`https://api.bitbucket.org`), never Bitbucket
+  Server / Data Center.
+- `pr_provider = "github"`: use the `gh` path even when the remote host is
+  `bitbucket.org`.
+
+**GitHub (`gh`).** The CLI invokes
 `gh pr list --head <branch> --state open --json number --limit 1` only when
-a route matches every other selector, requires `pr_open`, and the event
-does not already supply it. At most one lookup runs per event. The committed
-`examples/event.json` already has `pr_open: true`, so it never triggers a lookup.
-`status` never invokes `gh`.
+the chosen provider is GitHub, the route matched, and the event lacks
+`pr_open`. The committed `examples/event.json` already has `pr_open: true`,
+so it never triggers a lookup. `status` never invokes `gh`.
 
 The command runs without a shell in the event's existing `workspace_path`,
 using `gh` from `PATH`, the user's existing authentication, a 10-second timeout,
@@ -282,6 +315,42 @@ JSON leaves the value unknown (`pr_open_unknown` when no other route matches).
 Expired login and rate limits also degrade to unknown; check authentication
 privately with `gh auth status`. Child stdout/stderr and repository URLs are
 never echoed or logged.
+
+**Bitbucket Cloud.** The token is read only from the fixed file
+`$HOME/.config/hookroute/bitbucket-token` — never from `routes.toml` and
+never from an environment variable — and only when a Bitbucket Cloud lookup
+is actually about to run. The file must be a regular, non-symlink file owned
+by the current user, with no group/world permission bits (normally `0600`),
+at most 4096 bytes of printable ASCII 33–126; one trailing newline is
+tolerated. The minimum scope is `read:pullrequest:bitbucket`. A missing or
+unusable token file degrades the lookup to unknown (`pr_open_unknown`); it
+is never exit 2, and no Bitbucket lookup failure changes the exit code —
+`0`, `2`, `3`, and `4` keep their meanings.
+
+The request is
+`GET https://api.bitbucket.org/2.0/repositories/{workspace}/{repo_slug}/pullrequests?pagelen=100&q=state%3D%22OPEN%22%20AND%20source.branch.name%3D%22<branch>%22`
+over HTTPS only, with `Authorization: Bearer <token>` (never Basic auth) and
+`Accept: application/json`, a 10-second timeout, no retries, and a 2 MiB
+bound on the response body. Redirects are never followed, so the token can
+never reach another host. The branch is validated with the rule above before
+the token is read or any request is made. Draft pull requests stay
+`state: "OPEN"` on Bitbucket Cloud and count as open. Pull requests whose
+`source.repository.full_name` differs from the queried repository are forks
+and do not count; a branch match whose source repository cannot be
+determined is unknown.
+
+Every failure degrades to unknown: token problems, a remote that does not
+yield `workspace/repo_slug`, an invalid branch, any non-200 status (including
+401, 403, 404, 429, 5xx and redirects), timeout, network or TLS errors,
+malformed JSON, a non-list `values`, an oversized body, or an unvisited
+`next` page.
+
+Check the token and the remote privately:
+`stat "$HOME/.config/hookroute/bitbucket-token"` shows the mode, owner, and
+size without contents, and a `--check-pr` decision for a repository you
+control never prints the token, header, URL, remote, or response body. Run
+`git remote get-url origin` in the workspace to see the remote, and do not
+paste remotes with embedded credentials into issues or logs.
 
 The lookup is a snapshot, not persisted in send history or breaker state.
 Opening a PR afterwards does not resend an already-sent dedupe tuple with the
@@ -525,6 +594,8 @@ children and their POSIX process groups.
 The CLI spawn timeout is **225 seconds**, not the default 10-second HTTP timeout:
 three locks × (2 × 30 seconds maximum POST timeout) + 30 seconds POST +
 10.4 seconds PR lookup/cleanup = 220.4 seconds, plus about 5 seconds margin.
+The `gh` and Bitbucket Cloud lookups share that single 10-second budget;
+only one provider lookup runs per event.
 `adapters/orca/cli.mjs` expresses that formula; tests read the Python constants
 and fail if the budget no longer covers them. No adapter retry occurs.
 

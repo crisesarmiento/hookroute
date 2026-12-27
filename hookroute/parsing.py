@@ -68,7 +68,7 @@ def parse_routes(source: str) -> tuple[Route, ...]:
     routes: list[Route] = []
     names: set[str] = set()
     required = {"name", "states", "url"}
-    optional = {"folder", "git_remote", "repo", "workspace", "pr_open",
+    optional = {"folder", "git_remote", "repo", "workspace", "pr_open", "pr_provider",
                 "cooldown_seconds", "max_per_branch_hour", "secret_file", "secret_env",
                 "secret_header", "timeout_seconds", "breaker_failures", "breaker_open_seconds"}
     for entry in data["routes"]:

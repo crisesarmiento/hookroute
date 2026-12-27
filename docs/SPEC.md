@@ -52,7 +52,8 @@ few flags; they do not duplicate the route table:
 - filter on state (`working`, `blocked`, `waiting`, `done` — Orca’s official
   vocabulary);
 - optional condition, for example `pr_open`, implemented as an opt-in local
-  `gh` check, not as an Orca API (no `git` fallback);
+  check through `gh` or the Bitbucket Cloud API (#36), not as an Orca API
+  (no `git` fallback);
 - destination: webhook URL **without** the secret. The CLI supplies the
   secret at send time from `secret_env` or a mode-`0600` `secret_file`.
   The webhook authenticates with an `Authorization: Bearer <secret>` header.
@@ -148,13 +149,61 @@ Read-only modes check writability without creating files. Corrupt/unsafe
 state retains exit 2 and empty stdout. Warnings never include event/state
 contents, destinations, secrets, or headers.
 
-### Optional PR check (implemented in #10)
+### Optional PR check (implemented in #10, extended in #36)
 
 `hookroute event --check-pr` injects the CLI resolver into the existing lazy
 core protocol. It runs only after all other selectors match a route requiring
 `pr_open`, when the event's value is missing; an explicit event boolean wins.
-At most one lookup runs per event. Without the flag there is no subprocess.
-`status` remains breaker-only and never invokes `gh`.
+At most one lookup runs per event. Without the flag there is no subprocess or
+request. `status` never invokes a lookup.
+
+**Provider selection (#36).** Routes accept an optional `pr_provider`
+(`"github"` | `"bitbucket"`); any other value, including a non-string, is
+rejected while parsing `routes.toml` exactly like other invalid route fields,
+and the field is accepted nowhere else — never on the event. Omitted, the
+provider is detected from the host of the event's `git_remote`: a
+`bitbucket.org` host — HTTPS, `ssh://` or scp-like SSH, compared
+case-insensitively, with or without a trailing `.git` or `/` — selects
+Bitbucket Cloud; a missing remote or any other host keeps the `gh` path, so
+GitHub events and events without `git_remote` are unchanged. A
+`bitbucket.org` remote that does not yield exactly two valid path segments
+is unknown, with no fallback to `gh`. `pr_provider = "bitbucket"` forces
+Bitbucket Cloud and extracts `workspace/repo_slug` from scp-like, `ssh://`
+or HTTPS remote paths, including custom SSH aliases, ignoring embedded
+credentials; each segment must match `[A-Za-z0-9][A-Za-z0-9._-]{0,99}`
+(rejecting `.`, `..`, empty or extra segments) and is percent-encoded into
+the URL. `pr_provider = "github"` forces `gh` even on a `bitbucket.org`
+host. The first route in file order that triggers the lookup provides the
+`pr_provider`; later `pr_open` routes reuse the single result even when
+their own `pr_provider` differs, and no second lookup runs.
+`pr_provider = "bitbucket"` always means Bitbucket Cloud
+(`https://api.bitbucket.org`), never Bitbucket Server / Data Center.
+
+**Bitbucket Cloud request (#36).** The token is read only from
+`$HOME/.config/hookroute/bitbucket-token` — never from `routes.toml` or an
+environment variable — with the same safety rules as `secret_file`: regular,
+non-symlink (`O_NOFOLLOW`), owned by the current user, no group or world
+permission bits (normally `0600`), at most 4096 bytes of printable ASCII
+33–126, one trailing newline tolerated. Unlike an unusable `secret_file`, a
+missing or unusable token file is unknown (`pr_open_unknown`), never exit 2;
+no Bitbucket lookup failure changes exit codes 0/2/3/4. The token is opened
+only when a Bitbucket Cloud lookup is about to run: not without `--check-pr`,
+not without a route that asks for `pr_open`, not when the event already has
+the boolean, and not when the provider is `gh`. The branch is validated with
+the current rule before the token is read. The request is
+`GET https://api.bitbucket.org/2.0/repositories/{workspace}/{repo_slug}/pullrequests?pagelen=100&q=state%3D%22OPEN%22%20AND%20source.branch.name%3D%22<branch>%22`
+with `Authorization: Bearer <token>` (never Basic auth) and
+`Accept: application/json`, over HTTPS only, with a 10-second timeout, no
+retries, a 2 MiB read bound, and redirects never followed (the
+`Authorization` header must never reach another host). The open state lives
+inside `q`; `state=OPEN` is not sent as a query parameter. Drafts stay
+`state: "OPEN"` and count as open. Fork pull requests — a
+`source.repository.full_name` different from the queried repository — do
+not count; a branch match whose source repository cannot be determined is
+unknown. An empty `values` list is `false`; an unvisited non-empty `next`
+page is unknown. Every failure degrades to unknown without exceptions or
+tracebacks, and the token, headers, URL, remote and response body are never
+printed or logged. Minimum token scope: `read:pullrequest:bitbucket`.
 
 Run `gh pr list --head <branch> --state open --json number --limit 1` as an
 argument list, without a shell, in the existing event `workspace_path`.
@@ -351,7 +400,9 @@ The CLI timeout is 225 seconds: floor of
 `3 * 2 * 30 + 30 + 10.4 + 5` seconds. Three lock waits
 (`state.py LOCK_TIMEOUT_SECONDS = 2 * core.py MAX_SEND_TIMEOUT_SECONDS`),
 POST, and PR lookup/cleanup (`pr_resolver.py`) total 220.4 seconds before
-margin. A test reads those Python constants to catch budget drift.
+margin. The `gh` and Bitbucket Cloud lookups share that single 10-second
+budget; only one provider lookup runs per event. A test reads those Python
+constants to catch budget drift.
 Timeout kills child/group, logs failure, and never retries (POST may have
 occurred). Exit 0 logs the decision; 2 logs invalid input/state; 3 logs
 `send_failed, no retry`; 4 logs a WARNING, `sent but state not saved: DO NOT retry`.
