@@ -5,15 +5,11 @@ import os
 import stat
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
 
 from . import __version__
 from .core import Event, InputError, Route
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+from .http_utils import NoRedirect, valid_secret
 
 
 def resolve_secret(route: Route) -> str | None:
@@ -35,7 +31,7 @@ def resolve_secret(route: Route) -> str | None:
                 secret = data.decode("ascii")
                 if secret.endswith("\n"):
                     secret = secret[:-1]
-                if not _valid_secret(secret):
+                if not valid_secret(secret):
                     raise ValueError
         except (OSError, ValueError):
             raise InputError(
@@ -43,13 +39,9 @@ def resolve_secret(route: Route) -> str | None:
             ) from None
     elif route.secret_env is not None:
         secret = os.environ.get(route.secret_env)
-        if not _valid_secret(secret):
+        if not valid_secret(secret):
             return None
     return secret
-
-
-def _valid_secret(secret: str | None) -> bool:
-    return bool(secret) and all(33 <= ord(char) <= 126 for char in secret)
 
 
 def post(event: Event, route: Route, secret: str | None) -> tuple[bool, int | None]:
@@ -67,7 +59,7 @@ def post(event: Event, route: Route, secret: str | None) -> tuple[bool, int | No
     try:
         request = Request(route.url, data=json.dumps(body).encode("utf-8"),
                           headers=headers, method="POST")
-        with build_opener(_NoRedirect()).open(request, timeout=route.timeout_seconds) as response:
+        with build_opener(NoRedirect()).open(request, timeout=route.timeout_seconds) as response:
             status = response.status
         return 200 <= status < 300, status
     except HTTPError as error:

@@ -13,7 +13,7 @@ from urllib.parse import quote, urlsplit
 from urllib.request import Request, build_opener
 
 from .core import Event
-from .send import _NoRedirect, _valid_secret
+from .http_utils import NoRedirect, valid_secret
 
 
 # Each reap attempt gets a short grace period, never an unbounded wait.
@@ -105,7 +105,7 @@ def _read_bitbucket_token() -> str | None:
         token = data.decode("ascii")
         if token.endswith("\n"):
             token = token[:-1]
-        return token if _valid_secret(token) else None
+        return token if valid_secret(token) else None
     except (OSError, ValueError):
         return None
 
@@ -126,7 +126,7 @@ def _resolve_with_bitbucket(event: Event, timeout: float) -> bool | None:
     )
     try:
         # No redirects: the Authorization header must never reach another host.
-        with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
+        with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
             if response.status != 200:
                 return None
             body = response.read(_MAX_RESPONSE_BYTES + 1)

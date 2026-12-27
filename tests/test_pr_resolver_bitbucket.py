@@ -17,7 +17,7 @@ import uuid
 from hookroute.cli import main
 from hookroute.parsing import InputError, parse_event, parse_routes
 from hookroute.pr_resolver import resolve_pr_open
-from hookroute.send import _NoRedirect
+from hookroute.http_utils import NoRedirect
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -436,7 +436,7 @@ class BitbucketPRResolverTests(unittest.TestCase):
                     error=HTTPError(API_URL, code, "Redirect", None, None))
                 self.assertIsNone(resolve_pr_open(self.canonical()))
                 self.assertEqual(len(fake.requests), 1, "redirect target was requested")
-                self.assertIsInstance(fake.handlers[0][0], _NoRedirect)
+                self.assertIsInstance(fake.handlers[0][0], NoRedirect)
         # A 3xx that somehow surfaces as a response is still not a success.
         fake = self.fake_http(status=302, body=_body(_pr_item()))
         self.assertIsNone(resolve_pr_open(self.canonical()))
