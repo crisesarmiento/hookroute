@@ -380,6 +380,15 @@ continues; missing `terminalId` skips guard and tail with a log. `paneKey` is
 never passed to `terminal.read`. The guard is best-effort: stopping a worker can
 lose pending events, so persistent dedupe belongs exclusively to the CLI.
 
+Create worktrees used with the plugin via Orca (`orca-ide worktree create` or
+the Orca UI). `workspace.list` omits external worktrees when the repository has
+`externalWorktreeVisibility: hide`; such events are skipped with the log
+`workspace not found; skipped (may be an external worktree hidden by externalWorktreeVisibility: hide)`.
+If worktrees are created outside Orca, set `externalWorktreeVisibility: show`
+for that repository. `hookroute --version` prints bare semver (`0.1.0`); the
+version probe accepts it or `hookroute <semver>`, and logs
+`hookroute version probe failed` for anything else.
+
 Canonical fields and sources (no extra keys):
 
 - `repo`: origin's last two path segments, without `.git` (HTTPS, scp-like SSH,

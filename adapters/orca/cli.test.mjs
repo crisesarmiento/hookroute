@@ -166,3 +166,19 @@ test('diagnosticLog never logs a webhook URL or headers, including Authorization
   // Benign CLI diagnostics are still logged.
   assert.equal(diagnosticLog('{"error":"hookroute: invalid JSON event"}'), '{"error":"hookroute: invalid JSON event"}');
 });
+
+test('version probe accepts bare and prefixed semver; invalid output logs failure', async () => {
+  const cases = [
+    [{ code: 0, stdout: '0.1.0\n' }, '0.1.0'],
+    [{ code: 0, stdout: 'hookroute 0.1.0\n' }, 'hookroute 0.1.0'],
+    [{ code: 0, stdout: 'hookroute 0.1.0-rc.1' }, 'hookroute 0.1.0-rc.1'],
+    [{ code: 0, stdout: 'something else' }, 'hookroute version probe failed'],
+    [{ code: 0, stdout: 'v0.1.0' }, 'hookroute version probe failed'],
+    [{ code: 1, stdout: '0.1.0' }, 'hookroute version probe failed'],
+  ];
+  for (const [result, expected] of cases) {
+    const logs = [];
+    await createCli((message) => logs.push(message), { async run() { return result; } }).probe('hookroute');
+    assert.deepEqual(logs, [expected]);
+  }
+});

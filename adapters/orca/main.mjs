@@ -92,7 +92,7 @@ export function createWorker(orca, {
     if (!ids.length) { log('no workspace; skipped'); return; }
     const rows = (await call('workspace.list'))?.workspaces ?? [];
     const workspace = ids.map((id) => rows.find((row) => row.id === id)).find(Boolean);
-    if (!workspace) { log('workspace not found; skipped'); return; }
+    if (!workspace) { log('workspace not found; skipped (may be an external worktree hidden by externalWorktreeVisibility: hide)'); return; }
     if (workspace.hostId !== null && workspace.hostId !== 'local') { log('non-local workspace; skipped'); return; }
     if (!absolutePath(workspace.path) || typeof workspace.branch !== 'string' || !workspace.branch.trim()) {
       log('invalid workspace path or branch; skipped'); return;

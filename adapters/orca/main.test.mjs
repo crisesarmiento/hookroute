@@ -144,6 +144,31 @@ test('invalid/missing/remote workspaces and flap do not spawn any per-event chil
   assert.equal(local.events().length, 1);
 });
 
+test('version probe logs bare semver, prefixed semver, and failure for invalid output', async () => {
+  for (const [output, expected] of [
+    ['0.1.0\n', '0.1.0'],
+    ['hookroute 0.1.0\n', 'hookroute 0.1.0'],
+    ['not a version', 'hookroute version probe failed'],
+  ]) {
+    const h = harness({ spawn(record, cb) {
+      if (record.args[0] === '--version') { cb(null, output, ''); return false; }
+    } });
+    await h.worker.start();
+    assert.ok(h.logs.includes(expected), `${output} -> ${expected}`);
+    if (expected !== 'hookroute version probe failed') assert.ok(!h.logs.includes('hookroute version probe failed'));
+    await h.worker.stop();
+  }
+});
+
+test('workspace missing from workspace.list is skipped with a hidden-worktree hint', async (t) => {
+  const h = harness();
+  t.after(() => h.worker.stop());
+  await h.worker.start();
+  await h.emit({ ...payload, workspaceListId: 'absent-1', workspaceId: 'absent-2' });
+  assert.equal(h.events().length, 0);
+  assert.ok(h.logs.includes('workspace not found; skipped (may be an external worktree hidden by externalWorktreeVisibility: hide)'));
+});
+
 test('workspace id fallback and agents.list fallback only on rejection', async (t) => {
   const h = harness({ host(method, params) {
     if (method === 'agents.list' && params.workspaceId === 'missing-list-id') throw new Error('not found');

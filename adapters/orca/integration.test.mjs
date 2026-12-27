@@ -6,7 +6,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createProcesses } from './cli.mjs';
+import { createProcesses, createCli } from './cli.mjs';
 import { createWorker } from './main.mjs';
 
 test('real CLI: dry-run privacy and one POST across two independent worker activations', async (t) => {
@@ -95,10 +95,27 @@ test('real CLI: dry-run privacy and one POST across two independent worker activ
   assert.equal(decisions[2].reason, 'deduped');
   assert.equal(decisions[2].sent, false);
   assert.equal(spawns.filter((record) => record.args[0] === 'event').length, 3);
+  // The real CLI prints bare semver; the probe must log it, not a failure.
+  assert.ok(logs.includes('0.1.0'), 'real bare semver is logged as the version');
+  assert.ok(!logs.includes('hookroute version probe failed'));
   const publicSurface = JSON.stringify({ logs, spawns });
   for (const sentinel of Object.values(sentinels)) {
     assert.ok(!publicSurface.includes(sentinel), 'private sentinel must not enter argv, options/env or logs');
   }
   assert.ok(spawns.every((record) => !Object.hasOwn(record.options, 'env')), 'no extra environment');
   assert.ok(logs.some((line) => line.includes('"would_send":true') && line.includes('"reason":"rule_matched"')));
+});
+
+test('real CLI: --version is bare semver; probe accepts it, prefixed form, and rejects invalid output', async () => {
+  const bin = new URL('../../bin/hookroute', import.meta.url).pathname;
+  const real = await new Promise((resolve, reject) => execFile(bin, ['--version'],
+    (error, stdout) => (error ? reject(error) : resolve(stdout.trim()))));
+  assert.match(real, /^\d+\.\d+\.\d+$/);
+  for (const [stdout, expected] of [
+    [real, real], [`hookroute ${real}`, `hookroute ${real}`], ['garbage', 'hookroute version probe failed'],
+  ]) {
+    const logs = [];
+    await createCli((message) => logs.push(message), { async run() { return { code: 0, stdout }; } }).probe(bin);
+    assert.deepEqual(logs, [expected]);
+  }
 });

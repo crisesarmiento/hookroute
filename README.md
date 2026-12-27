@@ -512,6 +512,15 @@ host API 1.7 supplies `workspaceListId`, and 1.3 supplies `workspace.list` and
 `terminal.read`. Manifest v2 and omission of `publisher` require 1.4.245/1.4.246,
 both covered by that minimum.
 
+Create worktrees used with the plugin via Orca (`orca-ide worktree create` or
+the Orca UI). `workspace.list` omits external worktrees when the repository has
+`externalWorktreeVisibility: hide`; such events are skipped with the log
+`workspace not found; skipped (may be an external worktree hidden by externalWorktreeVisibility: hide)`.
+If worktrees are created outside Orca, set `externalWorktreeVisibility: show`
+for that repository. `hookroute --version` prints bare semver (`0.1.0`); the
+plugin's version probe accepts it or `hookroute <semver>`, and logs
+`hookroute version probe failed` for anything else.
+
 ### Settings and runtime
 
 | Setting | Type | Default |
