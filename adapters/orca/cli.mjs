@@ -143,7 +143,7 @@ export function createCli(log, processes) {
       const result = await processes.run(bin, ['--version']);
       if (result.cancelled || missing(result)) return;
       const version = String(result.stdout ?? '').trim();
-      log(result.code === 0 && /^hookroute \d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(version)
+      log(result.code === 0 && /^(?:hookroute )?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(version)
         ? version : 'hookroute version probe failed');
     },
     async event(settings, event) {
