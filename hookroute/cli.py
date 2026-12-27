@@ -51,7 +51,8 @@ def main(argv: list[str] | None = None) -> int:
     event.add_argument("--routes", default="routes.toml", metavar="PATH", help="TOML route file")
     event.add_argument("--file", metavar="PATH", help="JSON event file (default: stdin)")
     event.add_argument("--state", metavar="PATH", help="private JSON send history")
-    event.add_argument("--check-pr", action="store_true", help="look up missing PR status with gh")
+    event.add_argument("--check-pr", action="store_true",
+                       help="look up missing PR status with gh or the Bitbucket Cloud API")
     status = commands.add_parser("status", allow_abbrev=False, help="show read-only breaker status")
     status.add_argument("--routes", default="routes.toml", metavar="PATH")
     status.add_argument("--state", metavar="PATH")

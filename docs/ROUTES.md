@@ -43,6 +43,7 @@ array is allowed. Optional fields can be omitted; TOML has no null literal.
 | `repo` | string | Omitted (no constraint) | Nonempty printable text with no leading/trailing whitespace; exact, case-sensitive match. |
 | `workspace` | string | Omitted (no constraint) | Nonempty printable text with no leading/trailing whitespace; exact, case-sensitive match against the workspace name, not its path. |
 | `pr_open` | boolean | Omitted (no constraint) | Only `true` or `false`; requires a known matching boolean. |
+| `pr_provider` | string | Omitted (host detection) | Only `"github"` or `"bitbucket"`; any other value, including a non-string, is rejected. Chooses the `--check-pr` lookup provider when this route triggers the lookup: `"github"` runs the `gh` path; `"bitbucket"` queries Bitbucket Cloud, extracting `workspace/repo_slug` from scp-like, `ssh://` or HTTPS remotes, including SSH aliases. Omitted: detect from the host of the event's `git_remote` — `bitbucket.org`, compared case-insensitively, means Bitbucket Cloud; a missing remote or any other host keeps `gh`. The Bitbucket token is not a route secret and never belongs in `routes.toml`; see [PR lookup providers](#pr-lookup-providers). |
 | `cooldown_seconds` | integer | `300` | At least 0; 0 disables cooldown. Applies across all repos and branches of the route. |
 | `max_per_branch_hour` | integer | `6` | At least 1; rolling 3600-second limit per `(route, repo, branch)`. |
 | `secret_file` | string | Omitted (no file source) | Absolute POSIX path, not starting with `//`, with no `..` path segment. Mutually exclusive with `secret_env`; see runtime checks below. |
@@ -86,6 +87,48 @@ identifies only the path, not contents or underlying exception details.
 Without either source no authentication header is added.
 See [the payload reference](PAYLOAD.md) for header formatting.
 
+### PR lookup providers
+
+The optional `--check-pr` lookup resolves a missing event `pr_open` through
+`gh` or the Bitbucket Cloud REST API. It runs at most once per event,
+lazily, only after a route matched every other selector and requires
+`pr_open`, and only when the event does not already carry the boolean. The
+first such route in file order chooses the provider from its `pr_provider`;
+later `pr_open` routes reuse that single result, even when their own
+`pr_provider` differs, and no second lookup runs.
+
+With `pr_provider` omitted, the provider is detected from the host of the
+event's `git_remote`: a `bitbucket.org` host (HTTPS, `ssh://` or scp-like
+SSH, compared case-insensitively, with or without a trailing `.git` or `/`)
+selects Bitbucket Cloud; a missing remote or any other host keeps the `gh`
+path, so GitHub events and events without `git_remote` are unchanged.
+`git_remote` as a route selector stays an exact, case-sensitive match.
+
+`pr_provider = "bitbucket"` extracts `workspace/repo_slug` from the remote
+path even when the host is a custom SSH alias: scp-like
+(`user@alias:workspace/repo`), SSH URL
+(`ssh://[user@]alias[:port]/workspace/repo`), and HTTPS
+(`https://[user[:secret]@]host/workspace/repo`) forms, ignoring embedded
+credentials. Exactly two valid segments are required; a missing remote or
+any other shape is unknown with no request made. `pr_provider = "bitbucket"`
+always means Bitbucket Cloud (`https://api.bitbucket.org`), never Bitbucket
+Server / Data Center. `pr_provider = "github"` runs `gh` even on a
+`bitbucket.org` host.
+
+The Bitbucket token is not a route secret: it never appears in `routes.toml`
+and is read only from the fixed user-level file
+`$HOME/.config/hookroute/bitbucket-token`, with the same safety checks as
+`secret_file` (regular, non-symlink file owned by the current user, no
+group/world permission bits — normally `0600` — at most 4096 bytes of
+printable ASCII 33–126, one trailing newline tolerated). A missing or
+unusable token degrades the lookup to unknown (`pr_open_unknown`); unlike an
+unusable `secret_file` it is never exit 2, and no lookup failure changes an
+exit code. The request uses `Authorization: Bearer <token>` (never Basic
+auth) over HTTPS to `api.bitbucket.org` only, with a 10-second timeout, no
+retries, and redirects never followed. Draft pull requests count as open;
+pull requests whose `source.repository.full_name` differs from the queried
+repository are forks and do not count. Every failure degrades to unknown.
+
 ## Matching and ordering
 
 At least one of `folder`, `git_remote`, `repo`, or `workspace` is required.
@@ -97,7 +140,9 @@ order still forms part of the routing contract.
 An unknown event `pr_open` (missing or null) matches neither `true` nor
 `false`. Without `--check-pr`, no lookup runs. With it, the CLI may lazily
 resolve an unknown value once, only after all other selectors match a rule
-requiring PR status. An explicit event boolean wins. A failed lookup leaves
+requiring PR status; the first such rule in file order provides the
+`pr_provider`, as described under [PR lookup providers](#pr-lookup-providers).
+An explicit event boolean wins. A failed lookup leaves
 the value unknown; later routes can still match.
 
 After a complete match, start-screen filtering, history suppression, and the breaker

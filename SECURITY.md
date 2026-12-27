@@ -47,6 +47,32 @@ through the private advisory. Please keep vulnerability details private while a
 fix and publication plan are discussed. There is no guaranteed response or
 remediation deadline, and no bounty program is offered by this policy.
 
+## Secrets and the PR lookup
+
+hookroute never reads credentials from versioned configuration. Two
+credential files exist, both with the same safety rules: opened read-only
+without following symlinks, and required to be a regular file owned by the
+current user with no group or world permission bits (normally mode `0600`),
+at most 4096 bytes of printable ASCII (33–126), with one trailing newline
+tolerated.
+
+- The per-route webhook `secret_file` named in `routes.toml`. An unusable
+  file fails closed with exit 2 before any HTTP request.
+- The Bitbucket Cloud PR-lookup token, at the fixed path
+  `$HOME/.config/hookroute/bitbucket-token`. It is never a route field and
+  never comes from an environment variable. A missing or unusable file only
+  degrades the lookup to unknown (`pr_open_unknown`); it never changes the
+  exit code.
+
+The PR lookup sends the token as `Authorization: Bearer <token>` over HTTPS
+to `api.bitbucket.org` only, never uses Basic auth, and never follows
+redirects, so the header cannot be forwarded to another host. Tokens,
+headers, request URLs, git remotes (which may embed credentials), and
+response bodies are never printed, logged, or stored in send history or
+breaker state. Check credentials privately — for example, `stat` on the
+token file shows mode, owner, and size without contents — and never paste
+tokens, headers, or credentialed URLs into issues, logs, or reports.
+
 ## Versions and fixes
 
 Include the exact version or commit in your report. Fix targets are determined

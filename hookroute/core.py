@@ -161,6 +161,7 @@ class Route:
     repo: str | None = None
     workspace: str | None = None
     pr_open: bool | None = None
+    pr_provider: str | None = None
     cooldown_seconds: int = 300
     max_per_branch_hour: int = 6
     secret_file: str | None = None
@@ -192,6 +193,8 @@ class Route:
             raise InputError("route selectors must be nonempty text")
         if self.pr_open is not None and type(self.pr_open) is not bool:
             raise InputError("route pr_open must be a boolean")
+        if self.pr_provider is not None and self.pr_provider not in ("github", "bitbucket"):
+            raise InputError('route pr_provider must be "github" or "bitbucket"')
         if type(self.cooldown_seconds) is not int or self.cooldown_seconds < 0:
             raise InputError("cooldown_seconds must be an integer >= 0")
         if type(self.max_per_branch_hour) is not int or self.max_per_branch_hour < 1:
@@ -236,7 +239,7 @@ class Route:
 
 
 class PROpenResolver(Protocol):
-    def __call__(self, event: Event, /) -> bool | None:
+    def __call__(self, event: Event, /, pr_provider: str | None = None) -> bool | None:
         """Return None if the PR status is unknown."""
 
 
@@ -275,7 +278,9 @@ def decide(
             continue
         if route.pr_open is not None:
             if needs_lookup and pr_open_resolver is not None:
-                pr_open = pr_open_resolver(event)
+                # The first pr_open route that matched every other selector
+                # chooses the provider; later pr_open routes reuse this result.
+                pr_open = pr_open_resolver(event, pr_provider=route.pr_provider)
                 needs_lookup = False
             if type(pr_open) is not bool:
                 saw_unknown = True
