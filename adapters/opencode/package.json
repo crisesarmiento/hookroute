@@ -1,0 +1,11 @@
+{
+  "name": "hookroute-opencode",
+  "version": "0.1.0",
+  "description": "hookroute adapter for OpenCode: local V2 server plugin loaded from a checkout, not published.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./main.mjs"
+  }
+}
