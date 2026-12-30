@@ -9,8 +9,8 @@ and a per-route circuit breaker are implemented.
 
 hookroute is a starting point for this project, not an official product of
 Orca, OpenCode, or any other organization.
-The CLI works on its own for agent hooks, cron, and scripts. The Orca plugin
-is implemented; the OpenCode adapter remains planned. Neither is a CLI prerequisite.
+The CLI works on its own for agent hooks, cron, and scripts. Neither the Orca
+plugin nor the OpenCode adapter is a CLI prerequisite.
 
 ## Why
 
@@ -33,9 +33,8 @@ Three layers share one testable core. There is no hookroute daemon.
    invokes the hookroute CLI. Secrets come from a mode-`0600` file named in
    `routes.toml`; dedupe state lives in the CLI's state file. A best-effort
    settle guard drops flaps; dry-run is enabled by default.
-3. **OpenCode adapter (planned)** — a thin OpenCode plugin that invokes the
-   same CLI. During the MVP the OpenCode plugin will load from a local
-   path, not from npm.
+3. **OpenCode adapter** — a local V2 server plugin that maps execution and
+   interaction events to the same CLI. It starts in dry-run; no npm install.
 
 See [docs/SPEC.md](docs/SPEC.md) for the MVP contract, verified Orca plugin
 requirements, and the planned publishing steps.
@@ -52,7 +51,7 @@ small issues, one branch and one pull request each, in this order:
 2. Dedupe, cooldown, hourly cap, and persistence across restarts (implemented).
    Opt-in delivery, circuit breaking, and `status` are implemented.
 3. Orca plugin layer (implemented), validated with `orca-ide plugin validate adapters/orca`.
-4. OpenCode adapter, start-screen filter, and local usage docs.
+4. OpenCode adapter (implemented); cross-adapter rollout is separate (#13).
 
 ## Try the CLI
 
@@ -96,7 +95,7 @@ from that same attribute.
 
 ## Standalone usage
 
-These three runnable examples use only the local fixtures, with `.invalid`
+These three CLI examples use only the local fixtures, with `.invalid`
 destinations, from the repository root. Each starts in `--dry-run` mode and
 is exercised by `./verify`. With an installed CLI, replace `./bin/hookroute`
 or `python3 -m hookroute` with `hookroute`, and supply your own event and
@@ -120,11 +119,58 @@ Read one event file explicitly, without depending on stdin:
 ./bin/hookroute event --dry-run --routes routes.toml --file examples/no-match.json
 ```
 
-### OpenCode
+### OpenCode plugin
 
-A script called from OpenCode can invoke the same CLI today; this is not an
-implemented OpenCode hook or plugin. The fixture already supplies `pr_open`,
-so this example does not need `gh`:
+For OpenCode **v2.6.7**, add the local directory from a hookroute checkout to
+the `plugins` list in the target project's `opencode.json` (or `.jsonc`).
+Keep the rest of your configuration. Replace the example paths:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "/path/to/hookroute/adapters/opencode",
+      "options": {
+        "hookroute_bin": "/path/to/hookroute/bin/hookroute",
+        "routes_path": "/path/to/routes.toml",
+        "state_path": "/path/to/private/state.json",
+        "dry_run": true,
+        "settle_ms": 4000
+      }
+    }
+  ]
+}
+```
+
+Check the local server plugin with `opencode plugin list` from the target
+project. A matching event runs the CLI with `--dry-run --check-pr` and logs
+the decision without sending. The defaults are `hookroute` on PATH,
+`~/.config/hookroute/routes.toml`, the CLI's default state path if `state_path`
+is empty or omitted, `dry_run: true`, and `settle_ms: 4000`. Use absolute or
+`~/` paths for route and state files. Leave dry-run on until the rollout
+check in #13; explicit `dry_run: false` selects `--send` instead.
+
+Root execution start, success and failure map to `working`, `done` and
+`blocked`; interruption emits nothing. Forks count as roots because they have
+no `parentID`. Permission requests and session forms map to `waiting` using
+the root's session data even when raised by a child. Only the root's own
+location instance emits, so nested locations that inherit the config do not
+duplicate events. Global forms are ignored.
+The settle delay applies to `done` and `waiting`: a new turn cancels `done`,
+and resolving the permission or form cancels its `waiting`.
+Failed session lookups, missing directories and detached HEADs produce no
+event. The plugin uses the Git worktree root, forwards the origin remote
+unchanged, reports a broken event stream, and does not filter on Orca pane
+identity. There is no terminal text, so the start-screen filter is a no-op.
+
+Use the same `routes_path` and explicit `state_path` as Orca to share dedupe;
+the two hosts can resolve the default state path differently. Match shared
+routes by `repo`, `folder` or `git_remote`, not `workspace`. See the
+[adapter contract](docs/SPEC.md#opencode-adapter) for the mapping and CLI flags.
+
+To try only the CLI from the hookroute checkout, without loading the plugin,
+use the fixture's built-in `pr_open` value (no `gh` lookup):
 
 ```sh
 python3 -m hookroute event --dry-run --check-pr --routes routes.toml --file examples/event.json
@@ -476,7 +522,8 @@ Run the single verification command from the repository root:
 ```
 
 This runs the Python core, CLI, state, manifest and local delivery tests, then
-`node --test 'adapters/orca/*.test.mjs'` and offline `orca-ide plugin validate adapters/orca`
+`node --test 'adapters/orca/*.test.mjs'`, `node --test 'adapters/opencode/*.test.mjs'`
+and offline `orca-ide plugin validate adapters/orca`
 (fallback: `orca plugin validate adapters/orca`). Missing tools print `NOT RUN: node not found`
 or `NOT RUN: orca CLI not found`; an available validator's nonzero exit fails
 verification. For focused delivery

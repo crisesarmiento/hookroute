@@ -100,9 +100,9 @@ the CLI.
 
 ### Standalone CLI and versioned contract (#24)
 
-The CLI is usable without Orca or cstack; the Orca plugin and OpenCode hook
-remain future adapters, not implemented prerequisites. `pyproject.toml`
-defines the `hookroute = "hookroute.cli:main"` console script, Python >=3.11,
+The CLI is usable without Orca, OpenCode or cstack; the adapters are not
+prerequisites. `pyproject.toml` defines the `hookroute = "hookroute.cli:main"`
+console script, Python >=3.11,
 MIT licensing, and no runtime dependencies. Setuptools is build-only and
 derives the package version from `hookroute.__version__`.
 Install from a maintainer-published pinned Git tag (`vX.Y.Z` in README,
@@ -480,28 +480,65 @@ commands and the docs above.
   start-screen filter and say so in the log.
 - `pr_open` is a local check, not an Orca API.
 
-### OpenCode adapter and CLI
+### OpenCode adapter
 
-Same core. Official load paths:
+`adapters/opencode/` is a local V2 server plugin targeting OpenCode v2.6.7.
+Load the directory from a checkout via `plugins` in `opencode.json(c)`.
+`Plugin.define` uses the SDK provided by OpenCode; no npm install, publish,
+TUI plugin or RPC is needed. The server subscribes via `ctx.event.subscribe`
+and aborts on unload. Unexpected stream termination logs an error.
 
-- local development: `~/.config/opencode/plugins/`, a path in
-  `opencode.json(c)`, or auto-discovery under `.opencode/plugins/`;
-- later publication: an npm package (see [Publishing](#publishing-later)).
+| OpenCode event | Canonical state |
+| --- | --- |
+| `session.execution.started` | `working` |
+| `session.execution.succeeded` | `done` |
+| `session.execution.failed` | `blocked` (no error payload forwarded or logged) |
+| `session.execution.interrupted` | none |
+| `permission.asked`, `form.created` | `waiting` |
 
-The adapter is an OpenCode v2 plugin (`Plugin.define` from
-[`@opencode/plugin`](https://www.npmjs.com/package/@opencode/plugin)). It
-translates native events into the canonical event and invokes the hookroute
-CLI; it does not POST itself. The official event documented for “the session
-went idle” is `session.idle`, via `ctx.event.subscribe`. OpenCode docs do
-**not** define a one-to-one mapping onto Orca’s `working` / `blocked` /
-`waiting` / `done`. That mapping is adapter work and must be verified with
-evidence in the OpenCode issue.
+Only roots emit. `ctx.session.get` identifies a root by absence of `parentID`
+(including forks); a child execution never emits. A child interaction resolves
+its ancestor chain and uses the root's session data. If more than one OpenCode
+location inherits the config, only the root's own location instance emits.
+A form with owner `global` is ignored. Lookup failure logs a generic error
+and skips emission.
+`done` and `waiting` wait `settle_ms`: a new execution cancels pending `done`
+for that root, a permission reply cancels its pending `waiting`, and a form
+reply or cancellation cancels that form's pending `waiting`. `working` and
+`blocked` do not wait. Other events are ignored; `ORCA_PANE_KEY` is not used.
+
+Use the root session's `location.directory` and normalize it to the Git
+worktree root with Git. Missing directory, non-Git checkout, or detached HEAD
+is skipped. `workspace` is the worktree directory name; `branch` and
+`head_sha` come from Git. The origin remote is passed through unchanged
+and the repository identity uses the same `owner/name` parser as Orca.
+If no such identity is available, skip. The timestamp is the native event's
+creation time. There is no `tail` or `pr_open` on the canonical event; the
+start-screen filter is a no-op.
+
+| Option | Type | Default |
+| --- | --- | --- |
+| `routes_path` | absolute path or `~/` path | `~/.config/hookroute/routes.toml` |
+| `hookroute_bin` | executable on PATH, absolute path or `~/` path | `hookroute` |
+| `state_path` | absolute path, `~/` path or empty | empty (CLI default) |
+| `dry_run` | boolean | `true` |
+| `settle_ms` | nonnegative integer | `4000` |
+
+Options are read at activation. Invalid values fall back to their default.
+Invoke `hookroute event --dry-run --check-pr --routes PATH`, adding `--state PATH`
+if configured. `dry_run=false` replaces `--dry-run` with `--send`. The adapter
+uses stdin for the event, reports only sanitized decision JSON and generic
+diagnostics, and never retries. The CLI handles routing, dedupe, secrets and
+POSTs. To dedupe across Orca and OpenCode, configure the same `routes_path`
+and explicit `state_path`; the two hosts can resolve the CLI default
+differently. Match shared routes by `repo`, `folder` or `git_remote`,
+not `workspace`, so both adapters reach the same
+`(route, repo, branch, head_sha, state)` key. Compare both adapters' decisions
+on the same Orca session before real delivery (#13).
 
 Docs: [Building plugins](https://opencode.ai/docs/build/plugins),
+[Server plugins](https://opencode.ai/docs/build/plugins/server),
 [Configure plugins](https://opencode.ai/docs/plugins/).
-
-The CLI is the engine: `--dry-run` for a decision, `--send` for delivery,
-and the way to attach a third harness without changing the core.
 
 ## Publishing (later)
 
@@ -544,11 +581,9 @@ also work. The MVP uses a local load only.
    events, settings (no secrets), bounded FIFO and CLI-only delivery.
    Offline validation, mocked-host tests and real-CLI loopback dedupe tests;
    approved real-host development evidence is a separate manual gate.
-4. **OpenCode adapter + start-screen filter + local usage docs.** Start
-   from `session.idle`. Document, with evidence, which states could be
-   mapped. The start-screen filter sits behind a “tail text” interface used
-   by Orca (`terminal.read`) and, if OpenCode exposes an equivalent, by
-   that adapter; otherwise it is a no-op and the pull request says so.
+4. **OpenCode adapter (#5).** Map execution and interaction events into the
+   same CLI. OpenCode does not supply `tail`, so the start-screen filter is
+   a no-op for it. Cross-adapter rollout and real delivery are separate (#13).
 
 An Orca routes panel, npm publish, and the `orca-plugin` topic are out of
 scope until a later decision.
