@@ -367,8 +367,8 @@ different state files, **dedupe does not cross between them**.
 The argv is `event --dry-run --check-pr --routes <absolute-path>` with optional
 `--state <absolute-path>`; `dry_run=false` replaces `--dry-run` with `--send`.
 JSON goes through stdin only, with `execFile`, argument arrays, no shell or
-extra environment. Dry-run safely coexists with another notification setup;
-cutover belongs to #13 and needs maintainer approval.
+extra environment. Dry-run safely coexists with another notification setup.
+Orca cutover and rollback are documented in [INSTALL.md](INSTALL.md).
 
 Workspace lookup tries `workspaceListId`, then `workspaceId`. Skip absent
 workspaces, non-local `hostId` (except `local`/null), non-absolute POSIX paths or
@@ -533,8 +533,10 @@ POSTs. To dedupe across Orca and OpenCode, configure the same `routes_path`
 and explicit `state_path`; the two hosts can resolve the CLI default
 differently. Match shared routes by `repo`, `folder` or `git_remote`,
 not `workspace`, so both adapters reach the same
-`(route, repo, branch, head_sha, state)` key. Compare both adapters' decisions
-on the same Orca session before real delivery (#13).
+`(route, repo, branch, head_sha, state)` key. Orca's `workspace` is the
+workspace name; OpenCode's is the worktree directory name. Compare both
+adapters' decisions on the same Orca session before OpenCode real delivery;
+see [INSTALL.md](INSTALL.md).
 
 Docs: [Building plugins](https://opencode.ai/docs/build/plugins),
 [Server plugins](https://opencode.ai/docs/build/plugins/server),
@@ -583,7 +585,10 @@ also work. The MVP uses a local load only.
    approved real-host development evidence is a separate manual gate.
 4. **OpenCode adapter (#5).** Map execution and interaction events into the
    same CLI. OpenCode does not supply `tail`, so the start-screen filter is
-   a no-op for it. Cross-adapter rollout and real delivery are separate (#13).
+   a no-op for it. Install, cutover, and troubleshooting are in
+   [INSTALL.md](INSTALL.md). OpenCode real send stays off until both
+   adapters' logs are compared on one Orca session and the maintainer
+   approves.
 
 An Orca routes panel, npm publish, and the `orca-plugin` topic are out of
 scope until a later decision.

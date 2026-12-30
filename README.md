@@ -33,25 +33,34 @@ Three layers share one testable core. There is no hookroute daemon.
    invokes the hookroute CLI. Secrets come from a mode-`0600` file named in
    `routes.toml`; dedupe state lives in the CLI's state file. A best-effort
    settle guard drops flaps; dry-run is enabled by default.
-3. **OpenCode adapter** — a local V2 server plugin that maps execution and
-   interaction events to the same CLI. It starts in dry-run; no npm install.
+3. **OpenCode adapter (implemented)** — a local V2 server plugin that maps
+   execution and interaction events to the same CLI. It starts in dry-run;
+   no npm install. Real send stays off until the cutover gate in
+   [docs/INSTALL.md](docs/INSTALL.md).
 
-See [docs/SPEC.md](docs/SPEC.md) for the MVP contract, verified Orca plugin
-requirements, and the planned publishing steps.
+See [docs/SPEC.md](docs/SPEC.md) for the MVP contract and verified Orca plugin
+requirements. Installation, daily use, cutover, and troubleshooting:
+[docs/INSTALL.md](docs/INSTALL.md). Publishing to the Orca directory or npm
+is later work, not part of the functional MVP.
 
 ## Status
 
 The core router, CLI with opt-in `--send`, and file-backed send history are
-implemented, including circuit breaking and read-only `status`. The Orca adapter
-is implemented; real-host development approval and smoke evidence are separate gates.
-Implementation is split into
-small issues, one branch and one pull request each, in this order:
+implemented, including circuit breaking and read-only `status`. The Orca
+plugin and the OpenCode adapter are implemented. Orca cutover (side-by-side
+dry-run, real send, uninstall of the previous machine-wide notifier, and
+rollback) is documented in [docs/INSTALL.md](docs/INSTALL.md). The OpenCode
+adapter remains in dry-run until both adapters' logs are compared on one
+Orca session and the maintainer approves real send.
+
+Implementation landed as small issues, one branch and one pull request each:
 
 1. Core router, `routes.toml`, and CLI `--dry-run`, with unit tests.
 2. Dedupe, cooldown, hourly cap, and persistence across restarts (implemented).
    Opt-in delivery, circuit breaking, and `status` are implemented.
 3. Orca plugin layer (implemented), validated with `orca-ide plugin validate adapters/orca`.
-4. OpenCode adapter (implemented); cross-adapter rollout is separate (#13).
+4. OpenCode adapter (implemented). Cross-adapter OpenCode real send waits on
+   the comparison and maintainer OK in [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Try the CLI
 
@@ -74,7 +83,9 @@ Invalid input exits nonzero with a generic error, without echoing input.
 
 ## Install
 
-Python 3.11+ is required. Install from a pinned Git tag with either tool:
+Python 3.11+ is required. Full install, file layout, adapter load, and
+daily checks: [docs/INSTALL.md](docs/INSTALL.md). Install from a pinned Git
+tag with either tool:
 
 ```sh
 uv tool install git+https://github.com/crisesarmiento/hookroute.git@vX.Y.Z
@@ -148,8 +159,9 @@ project. A matching event runs the CLI with `--dry-run --check-pr` and logs
 the decision without sending. The defaults are `hookroute` on PATH,
 `~/.config/hookroute/routes.toml`, the CLI's default state path if `state_path`
 is empty or omitted, `dry_run: true`, and `settle_ms: 4000`. Use absolute or
-`~/` paths for route and state files. Leave dry-run on until the rollout
-check in #13; explicit `dry_run: false` selects `--send` instead.
+`~/` paths for route and state files. Leave dry-run on until the OpenCode
+cutover gate in [docs/INSTALL.md](docs/INSTALL.md); explicit `dry_run: false`
+selects `--send` instead.
 
 Root execution start, success and failure map to `working`, `done` and
 `blocked`; interruption emits nothing. Forks count as roots because they have
@@ -166,8 +178,12 @@ identity. There is no terminal text, so the start-screen filter is a no-op.
 
 Use the same `routes_path` and explicit `state_path` as Orca to share dedupe;
 the two hosts can resolve the default state path differently. Match shared
-routes by `repo`, `folder` or `git_remote`, not `workspace`. See the
-[adapter contract](docs/SPEC.md#opencode-adapter) for the mapping and CLI flags.
+routes by `repo`, `folder` or `git_remote`, not `workspace`: Orca's
+`workspace` is the workspace name and OpenCode's is the worktree directory
+name, so a `workspace` selector can match in one host and miss in the other,
+and the dedupe key `(route, repo, branch, head_sha, state)` would then differ.
+See the [adapter contract](docs/SPEC.md#opencode-adapter) for the mapping and
+CLI flags, and [docs/INSTALL.md](docs/INSTALL.md) for load paths and options.
 
 To try only the CLI from the hookroute checkout, without loading the plugin,
 use the fixture's built-in `pr_open` value (no `gh` lookup):
@@ -600,8 +616,8 @@ Every event invokes, without a shell or extra environment:
 optionally `--state <absolute-path>`. With `dry_run=false`, `--send` replaces
 `--dry-run`; they are never combined. Event JSON goes only through stdin.
 While `dry_run=true`, the plugin can coexist with another notification setup
-without duplicate deliveries. Delivery cutover/rollback is outside this change
-and needs the maintainer's approval.
+without duplicate deliveries. Cutover and rollback are in
+[docs/INSTALL.md](docs/INSTALL.md).
 
 ### Event translation and limits
 
