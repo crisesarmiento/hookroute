@@ -6,6 +6,15 @@ waiting or blocked branch. It does not route `done`.
 All destinations are placeholders. Secret file paths are placeholders too:
 dry-run never reads them. Do not enable `--send` against these fixtures.
 
+## Shared selectors across adapters
+
+Orca and OpenCode can share one `routes.toml` and one explicit state file.
+Dedupe uses `(route, repo, branch, head_sha, state)`, so both adapters must
+select the same route name for the same work. Match shared routes by `repo`,
+`folder`, or `git_remote`, not `workspace`: Orca sets `workspace` to the
+workspace name, and OpenCode sets it to the Git worktree directory name.
+Install and cutover: [INSTALL.md](INSTALL.md).
+
 ## Orca adapter selectors
 
 The plugin root is `adapters/orca/`, with manifest
